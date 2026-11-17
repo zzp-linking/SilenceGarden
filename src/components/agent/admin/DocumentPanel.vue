@@ -72,8 +72,13 @@ async function edit(value: KnowledgeDocument | null) {
   catch (reason) { error.value = knowledgeError(reason) }
   finally { busy.value = false }
 }
-/** closeEditor 关闭编辑表单后重读列表，获取服务端最新修订和索引事实。 */
-function closeEditor() { editing.value = false; void page.first() }
+/** refreshDocuments 从首页同步文档，继续使用已应用的筛选条件。 */
+function refreshDocuments() { void page.first() }
+/** closeEditor 关闭表单；元数据编辑需要重读修订，上传在每轮结算时刷新。 */
+function closeEditor() {
+  editing.value = false
+  if (selected.value) refreshDocuments()
+}
 /**
  * remove 在元数据修订和索引忙碌门禁下逻辑删除文档，成功后重读首页。
  * @param value 需要校验、保存或操作的当前数据快照。
@@ -122,7 +127,9 @@ async function download(value: KnowledgeDocument) {
       </template>
     </a-table>
     <KnowledgePager :previous="page.canPrevious.value" :next="!!page.data.value.next_cursor" :busy="busy || page.loading.value" :page="page.index.value" @previous="page.previous" @next="page.next" />
-    <DocumentEditor v-if="editing" :base-id="baseId" :existing="selected" @saved="closeEditor" @cancel="closeEditor" />
+    <DocumentEditor v-if="editing" :key="baseId" :base-id="baseId" :existing="selected"
+      :has-filters="!!(applied.title || applied.tag || applied.book !== 'all')"
+      @saved="closeEditor" @cancel="closeEditor" @refresh-list="refreshDocuments" />
   </a-card>
 </template>
 <style scoped>

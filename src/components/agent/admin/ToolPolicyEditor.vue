@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { reactive, watch } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import type { ToolPolicy } from '@/api/agentToolAdmin'
 
 const props = defineProps<{
-  policies: ToolPolicy[] // 最近提交的搜索额度和保留期快照。
+  policies: ToolPolicy[] // 最近确认的全局策略快照。
   busy: boolean // 管理页正在读取或保存设置。
 }>()
 const emit = defineEmits<{
@@ -11,18 +11,31 @@ const emit = defineEmits<{
 }>()
 const quotaKey = 'tool.web_search.quota' // 搜索额度的策略键。
 const retentionKey = 'tool.assets.retention' // 文件保留期的策略键。
+const retrievalKey = 'knowledge.retrieval' // 知识库检索的全局策略键。
 const quota = reactive({ per_user_daily: 0, site_daily: 0 }) // 搜索额度的编辑副本。
 const retention = reactive({ download_hours: 0, export_hours: 0 }) // 文件保留期的编辑副本。
+const retrieval = reactive({ min_similarity: null as number | null }) // 最低相似度草稿，清空输入时为空。
+const retrievalPolicy = computed(() => props.policies.find(policy => policy.key === retrievalKey)) // 保存时使用的已提交修订。
 
 watch(() => props.policies, (policies, previous) => {
   for (const policy of policies) {
     if (previous?.find(item => item.key === policy.key) === policy) continue
-    Object.assign(policy.key === quotaKey ? quota : retention, policy.value)
+    if (policy.key === quotaKey) Object.assign(quota, policy.value)
+    if (policy.key === retentionKey) Object.assign(retention, policy.value)
   }
 }, { immediate: true })
 
+// 仅在检索策略的服务端快照变化时同步草稿，避免其他策略保存时覆盖输入。
+watch(retrievalPolicy, policy => { retrieval.min_similarity = policy?.value.min_similarity ?? null }, { immediate: true })
+
+/** 待保存的有效数值，保留合法的 0，拒绝空值和超出范围的小数。 */
+const validSimilarity = computed(() => {
+  const value = retrieval.min_similarity
+  return value !== null && value >= 0 && value <= 1 && Number(value.toFixed(2)) === value ? value : null
+})
+
 /** 仅提交在后端限制内的整数设置。 */
-function save(key: ToolPolicy['key']) {
+function save(key: typeof quotaKey | typeof retentionKey) {
   const policy = props.policies.find(item => item.key === key)
   if (!policy || props.busy) return
   const value = key === quotaKey ? quota : retention
@@ -30,6 +43,13 @@ function save(key: ToolPolicy['key']) {
   if (key === quotaKey ? !within(quota.per_user_daily, quota.site_daily) || !within(quota.site_daily, 1000000) :
     !within(retention.download_hours, 8760) || !within(retention.export_hours, 8760)) return
   emit('save', policy, { ...value })
+}
+
+/** 使用当前策略修订提交经过范围和精度校验的相似度。 */
+function saveRetrieval() {
+  const policy = retrievalPolicy.value
+  const value = validSimilarity.value
+  if (policy && !props.busy && value !== null) emit('save', policy, { min_similarity: value })
 }
 </script>
 
@@ -54,5 +74,16 @@ function save(key: ToolPolicy['key']) {
       </a-form-item>
       <a-button html-type="submit" :disabled="busy || !retention.download_hours || !retention.export_hours">保存保留时间</a-button>
     </a-form>
+    <template v-if="retrievalPolicy">
+      <a-divider />
+      <a-form :model="retrieval" layout="vertical" @finish="saveRetrieval">
+        <a-form-item label="知识库最低相似度" html-for="knowledge-min-similarity"
+          extra="适用于所有知识库。下一次检索只返回达到门槛的片段。">
+          <a-input-number id="knowledge-min-similarity" v-model:value="retrieval.min_similarity"
+            :min="0" :max="1" :step="0.01" :precision="2" :disabled="busy" />
+        </a-form-item>
+        <a-button html-type="submit" :disabled="busy || validSimilarity === null">保存最低相似度</a-button>
+      </a-form>
+    </template>
   </a-card>
 </template>

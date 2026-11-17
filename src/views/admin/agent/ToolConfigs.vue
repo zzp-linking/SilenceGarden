@@ -89,7 +89,7 @@ onMounted(refresh)
     <header class="admin-page-head">
       <div>
         <h1 class="admin-page-title">工具管理</h1>
-        <p class="admin-page-description">配置前端大师可使用的工具及知识范围。设置在下一次发送时生效。</p>
+        <p class="admin-page-description">配置前端大师可使用的工具、知识范围及全局工具策略。</p>
       </div>
       <a-button :loading="loading" :disabled="!!pending" @click="refresh">刷新状态</a-button>
     </header>

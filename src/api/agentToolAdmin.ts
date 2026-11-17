@@ -31,14 +31,18 @@ interface ToolUpdate {
 export interface ToolPolicyValues {
   'tool.web_search.quota': { per_user_daily: number; site_daily: number } // 北京时间每日的个人和站点额度。
   'tool.assets.retention': { download_hours: number; export_hours: number } // 下载和导出保留小时数。
+  'knowledge.retrieval': { min_similarity: number } // 所有知识库共用的最低余弦相似度。
 }
 
 /** 每条策略使用其独立修订控制并发写入。 */
 export type ToolPolicy<K extends keyof ToolPolicyValues = keyof ToolPolicyValues> = {
-  key: K // 已注册的策略键。
-  value: ToolPolicyValues[K] // 与策略键匹配的完整值。
-  revision: number // 当前已提交修订。
-}
+  // 按键分别生成策略类型，使读取策略键时也能识别对应值的结构。
+  [Key in K]: {
+    key: Key // 已注册的策略键。
+    value: ToolPolicyValues[Key] // 与策略键匹配的完整值。
+    revision: number // 当前已提交修订。
+  }
+}[K]
 
 /** 检查服务端返回的授权模式和规范知识库 ID。 */
 function isScope(value: unknown): value is KnowledgeScope {
@@ -79,7 +83,7 @@ export const agentToolAdmin = {
     if (!isConfig(result) || result.name !== config.name) throw new Error('工具配置响应格式不正确')
     return result
   },
-  /** 读取搜索额度与文件保留期。 */
+  /** 读取后台已登记的全局策略。 */
   async policies(signal: AbortSignal): Promise<ToolPolicy[]> {
     const data = await clientV2.request<{ items: ToolPolicy[] }>('/admin/agent/settings', { signal })
     return data.items

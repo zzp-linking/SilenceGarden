@@ -9,8 +9,8 @@ import { useAgentChatStore } from '@/stores/agent/chat'
 import { antdPlugins, installAntdEnvironment } from '@/testsupport/antd'
 import Chat from './Chat.vue'
 
-/** 验证输入区的三项授权跨轮保留，并且不会带入另一会话。 */
-it('同一会话连续发送时保留工具勾选，切换会话后关闭', async () => {
+/** 文件能力默认请求，外部工具由用户选择且不会带入另一会话。 */
+it('默认允许文件下载和导出，MCP 授权可在工具菜单内切换', async () => {
   installAntdEnvironment()
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -28,33 +28,56 @@ it('同一会话连续发送时保留工具勾选，切换会话后关闭', asyn
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Chat }] })
   await router.push('/')
   const wrapper = mount(Chat, {
+    attachTo: document.body,
     global: { plugins: [pinia, router, ...antdPlugins], stubs: { SessionSidebar: true, MessageList: true } },
   })
   try {
-    const names = ['允许下载文件', '允许导出文件', '允许使用 MCP 工具']
-    const checkboxes = names.map(name => {
-      const label = wrapper.findAll('label').find(item => item.text() === name)
-      if (!label) throw new Error(`找不到工具勾选项 ${name}`)
-      return label.get<HTMLInputElement>('input[type="checkbox"]')
-    })
-    for (const checkbox of checkboxes) await checkbox.setValue(true)
-
-    for (const text of ['第一次发送', '第二次发送']) {
+    const trigger = wrapper.get('button[aria-label="MCP 工具设置"]')
+    /** 从同一个菜单项切换 MCP，切换前的选中状态应与上次操作一致。 */
+    async function toggleMcp(wasEnabled: boolean) {
+      await trigger.trigger('click')
+      // Ant 的受控浮层下一帧才挂载到 body，按触发器指向的标识等待它出现。
+      const option = await vi.waitFor(() => {
+        const id = trigger.attributes('aria-controls')
+        const options = id ? document.getElementById(id)?.querySelectorAll<HTMLButtonElement>('button') : undefined
+        const button = options?.[0]
+        if (!button) throw new Error('找不到 MCP 工具选项')
+        expect(options).toHaveLength(1)
+        return button
+      })
+      expect(option.textContent?.trim()).toBe('MCP 工具')
+      expect(option.getAttribute('aria-pressed')).toBe(String(wasEnabled))
+      option.click()
+      await nextTick()
+      expect(trigger.attributes('aria-expanded')).toBe('false')
+    }
+    /** 用指定的 text 更新草稿后走表单发送。 */
+    async function submit(text: string) {
       await wrapper.get('textarea').setValue(text)
       await wrapper.get('form').trigger('submit')
-      expect(send).toHaveBeenLastCalledWith(true, true, true)
-      expect(checkboxes.every(checkbox => checkbox.element.checked)).toBe(true)
     }
-    expect(send).toHaveBeenCalledTimes(2)
 
-    await checkboxes[2].setValue(false)
-    await wrapper.get('textarea').setValue('手动关闭 MCP 后发送')
-    await wrapper.get('form').trigger('submit')
+    expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
+    expect(trigger.text()).toBe('')
+    await submit('默认发送')
     expect(send).toHaveBeenLastCalledWith(true, true, false)
 
+    await toggleMcp(false)
+    for (const text of ['开启后发送', '同一会话再次发送']) {
+      await submit(text)
+      expect(send).toHaveBeenLastCalledWith(true, true, true)
+    }
+
+    await toggleMcp(true)
+    await submit('手动关闭 MCP 后发送')
+    expect(send).toHaveBeenLastCalledWith(true, true, false)
+
+    await toggleMcp(false)
     store.selected = 'second'
     await nextTick()
-    expect(checkboxes.every(checkbox => !checkbox.element.checked)).toBe(true)
+    await submit('切换会话后发送')
+    expect(send).toHaveBeenLastCalledWith(true, true, false)
+    expect(send).toHaveBeenCalledTimes(5)
   } finally {
     wrapper.unmount()
     vi.restoreAllMocks()

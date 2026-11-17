@@ -18,7 +18,34 @@ const document: KnowledgeDocument = { id, knowledge_base_id: id, book_id: id, ti
 const container = { template: '<div><slot /></div>' }
 const button = defineComponent({ props: { disabled: Boolean }, template: '<button :disabled="disabled"><slot /></button>' })
 const input = defineComponent({ props: { disabled: Boolean }, template: '<input :disabled="disabled" />' })
-const stubs = { AModal: container, AAlert: container, ASpace: container, AFormItem: container, AInput: input, ASelect: input, AButton: button, AForm: { emits: ['finish'], template: '<form @submit.prevent="$emit(\'finish\')"><slot /></form>' } }
+const stubs = { AModal: container, AAlert: container, ASpace: container, ATag: container, AFormItem: container, AInput: input, ASelect: input, AButton: button, AForm: { emits: ['finish'], template: '<form @submit.prevent="$emit(\'finish\')"><slot /></form>' } }
+
+it('上传结算后保留已应用的筛选并刷新列表，关闭结果时不重复刷新', async () => {
+  const documents = vi.mocked(agentAdminApi.documents).mockResolvedValue({ items: [] })
+  /** card：保留卡片右上角的上传入口，使用真实面板处理事件。 */
+  const card = { template: '<div><slot name="extra" /><slot /></div>' }
+  const wrapper = shallowMount(DocumentPanel, { props: { baseId: id, refreshKey: 0 }, global: { stubs: { ...stubs, ACard: card, ATable: container, APopconfirm: container } } })
+  try {
+    await flushPromises()
+    wrapper.getComponent(BookPicker).vm.$emit('update:modelValue', 'none')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(documents).toHaveBeenCalledTimes(2)
+
+    await wrapper.findAll('button').find(item => item.text() === '上传文档')!.trigger('click')
+    const editor = wrapper.getComponent(DocumentEditor)
+    expect(editor.props('hasFilters')).toBe(true)
+    editor.vm.$emit('refreshList')
+    await flushPromises()
+    expect(documents).toHaveBeenCalledTimes(3)
+    expect(documents).toHaveBeenLastCalledWith(id, { title: '', tag: '', book: 'none', cursor: undefined }, expect.any(AbortSignal))
+    expect(wrapper.findComponent(DocumentEditor).exists()).toBe(true)
+    editor.vm.$emit('cancel')
+    await flushPromises()
+    expect(wrapper.findComponent(DocumentEditor).exists()).toBe(false)
+    expect(documents).toHaveBeenCalledTimes(3)
+  } finally { wrapper.unmount() }
+})
 
 describe('index busy UI boundaries', () => {
   it.each(['queued', 'running'] as const)('hides the previous failure while %s and follows the latest result after refresh', async state => {
