@@ -85,7 +85,7 @@ const canSend = computed(() => !!store.current && !!store.bootstrap?.available &
 async function act(operation: () => Promise<void>): Promise<void> { try { await operation() } catch (error) { await store.report(error) } }
 /** 选择会话只关闭抽屉，不关闭运行订阅。 */
 async function select(id: string): Promise<void> { drawer.value = false; await act(() => store.select(id)) }
-/** 页头按钮和窗口重新获得焦点时共用刷新，避免重复发起读取。 */
+/** 仅在点击页头刷新按钮时重新读取工作区，已有加载不重复发起。 */
 function refresh(): void {
   if (!store.loading) void act(() => store.restore())
 }
@@ -124,12 +124,10 @@ watch(mcpLocked, locked => {
 })
 onMounted(() => {
   void act(() => store.restore(typeof route.query.chat === 'string' ? route.query.chat : ''))
-  window.addEventListener('focus', refresh)
   narrowScreen?.addEventListener('change', updateViewport)
 })
 onBeforeUnmount(() => {
   narrowScreen?.removeEventListener('change', updateViewport)
-  window.removeEventListener('focus', refresh)
   store.dispose()
 })
 </script>

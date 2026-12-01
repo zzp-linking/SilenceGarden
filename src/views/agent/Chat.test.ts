@@ -9,6 +9,32 @@ import { useAgentChatStore } from '@/stores/agent/chat'
 import { antdPlugins, installAntdEnvironment } from '@/testsupport/antd'
 import Chat from './Chat.vue'
 
+/** 切回浏览器不读取工作区，首次进入和手动刷新仍然读取。 */
+it('窗口重新聚焦不刷新会话，页头按钮仍可刷新', async () => {
+  installAntdEnvironment()
+  const pinia = createPinia()
+  const store = useAgentChatStore(pinia)
+  const restore = vi.spyOn(store, 'restore').mockResolvedValue(undefined)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Chat }] })
+  await router.push('/?chat=first')
+  const wrapper = mount(Chat, {
+    global: { plugins: [pinia, router, ...antdPlugins], stubs: { SessionSidebar: true, MessageList: true } },
+  })
+  try {
+    expect(restore).toHaveBeenCalledTimes(1)
+    expect(restore).toHaveBeenCalledWith('first')
+    window.dispatchEvent(new Event('focus'))
+    expect(restore).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('button[aria-label="刷新会话"]').trigger('click')
+    expect(restore).toHaveBeenCalledTimes(2)
+  } finally {
+    wrapper.unmount()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
 /** 文件能力默认请求，外部工具由用户选择且不会带入另一会话。 */
 it('默认允许文件下载和导出，MCP 授权可在工具菜单内切换', async () => {
   installAntdEnvironment()
