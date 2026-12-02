@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 import { agentToolAdmin, type AgentToolConfig, type KnowledgeScope, type ToolPolicy } from '@/api/agentToolAdmin'
 import KnowledgeScopeEditor from '@/components/agent/admin/KnowledgeScopeEditor.vue'
+import RenderCredentialEditor from '@/components/agent/admin/RenderCredentialEditor.vue'
 import SearchCredentialEditor from '@/components/agent/admin/SearchCredentialEditor.vue'
 import ToolPolicyEditor from '@/components/agent/admin/ToolPolicyEditor.vue'
 import { knowledgeError } from '@/composables/agent/useKnowledgePage'
@@ -14,6 +15,7 @@ const error = shallowRef('') // 安全失败信息。
 const confirmation = shallowRef('') // 保存成功后向页面和读屏提示。
 const knowledge = computed(() => configs.value.find(item => item.name === 'knowledge_search')) // 目录与检索的共享配置。
 const search = computed(() => configs.value.find(item => item.name === 'web_search')) // 搜索供应商凭据配置。
+const renderExport = computed(() => configs.value.find(item => item.name === 'render_export')) // HTML 渲染工具内部凭据配置。
 const lifetime = new AbortController() // 离开管理页时取消列表读取。
 onUnmounted(() => lifetime.abort())
 
@@ -65,6 +67,14 @@ async function saveSearchKey(key: string | null) {
     update(search.value, { credential_action: 'replace', api_key: key }, 'DeepSeek API Key 已保存，可在工具列表开启网页搜索')
 }
 
+/** 保存或清除 HTML 渲染工具调用本机 render-mcp 使用的内部 Key。 */
+async function saveRenderKey(key: string | null) {
+  if (!renderExport.value) return false
+  return key === null ?
+    update(renderExport.value, { credential_action: 'clear' }, '网页渲染内部 API Key 已清除') :
+    update(renderExport.value, { credential_action: 'replace', api_key: key }, '网页渲染内部 API Key 已保存，可在工具列表开启 HTML 渲染 PNG / PDF')
+}
+
 /** 根据 policy 的当前修订保存完整 value。 */
 async function savePolicy(policy: ToolPolicy, value: ToolPolicy['value']) {
   if (pending.value || loading.value) return
@@ -108,6 +118,7 @@ onMounted(refresh)
       </a-list>
     </a-spin>
     <SearchCredentialEditor v-if="search" :config="search" :busy="loading || !!pending" :save="saveSearchKey" />
+    <RenderCredentialEditor v-if="renderExport" :config="renderExport" :busy="loading || !!pending" :save="saveRenderKey" />
     <KnowledgeScopeEditor v-if="knowledge?.knowledge_scope" :scope="knowledge.knowledge_scope"
       :busy="loading || !!pending" :saving="pending === knowledge.name" @save="saveScope" />
     <ToolPolicyEditor :policies="policies" :busy="loading || !!pending" @save="savePolicy" />
