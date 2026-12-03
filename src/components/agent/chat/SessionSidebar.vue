@@ -102,11 +102,12 @@ function confirmDelete(): void {
             <button
               class="session-select" type="button" :title="chat.title"
               :aria-current="selected === chat.chat_id ? 'page' : undefined"
-              :aria-label="chat.current_run_id ? `${chat.title}，运行中` : undefined"
+              :aria-label="chat.current_run_id ? `${chat.title}，运行中` : chat.has_pending_interaction ? `${chat.title}，等待回答` : undefined"
               @click="emit('select', chat.chat_id)"
             >
               <span class="session-title">{{ chat.title }}</span>
               <WhisperRipple v-if="chat.current_run_id" :size="14" />
+              <span v-else-if="chat.has_pending_interaction" class="session-pending-badge">待回答</span>
             </button>
             <ActionPopover
               :open="menuFor === chat.chat_id" :label="`管理会话：${chat.title}`"
@@ -194,6 +195,15 @@ function confirmDelete(): void {
 }
 .selected .session-select { color: var(--whisper-ink); }
 .session-title { flex: 1; overflow: hidden; font-size: 13.5px; text-overflow: ellipsis; white-space: nowrap; }
+.session-pending-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--whisper-violet);
+  background: var(--whisper-mist);
+}
 .new-session:focus-visible, .session-select:focus-visible { outline: 2px solid var(--whisper-violet); outline-offset: -2px; }
 .history-more { margin-top: 8px; }
 

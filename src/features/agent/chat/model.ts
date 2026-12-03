@@ -53,11 +53,65 @@ export interface AgentPlan {
     status: typeof planStatuses[number] // 真实调用或终态推导出的进度。
   }[]
 }
+/** ask_user 提问支持的三种题型。 */
+export type AskUserQuestionType = 'single_select' | 'multi_select' | 'free_text'
+/** ask_user 交互记录状态。 */
+export type InteractionStatus = 'pending' | 'submitted' | 'skipped' | 'cancelled'
+/** 单选或多选题中的预设选项。 */
+export interface AskUserOption {
+  value: string // 选项稳定标识，组内唯一。
+  label: string // 选项展示标题。
+  description?: string // 可选补充说明。
+  recommended?: boolean // 是否为模型推荐选项。
+}
+/** 大模型向用户提出的一道结构化问题。 */
+export interface AskUserQuestion {
+  id: string // 问题稳定标识。
+  type: AskUserQuestionType // 题型。
+  question: string // 问题正文。
+  context?: string // 可选背景说明。
+  allow_custom: boolean // 选择题是否允许自定义输入。
+  custom_placeholder?: string // 输入框占位提示。
+  options?: AskUserOption[] // 预设选项列表。
+}
+/** 用户对单道问题的结构化作答。 */
+export interface AskUserAnswer {
+  question_id: string // 对应问题 ID。
+  skipped: boolean // 是否跳过此题。
+  selected_values?: string[] // 选中的预设选项值。
+  custom_text?: string // 自定义输入或自由文本回答。
+}
+/** 持久化在后端的完整提问与作答记录，供吸底答题卡片与历史回显卡片共用。 */
+export interface AgentInteraction {
+  interaction_id: string // 交互记录 UUIDv7。
+  chat_id: string // 所属会话 ID。
+  ask_run_id: string // 发起提问的运行 ID（Run 1）。
+  assistant_message_id: string // 承载问答卡片的助手消息 ID。
+  response_run_id?: string // 提交或跳过触发的新运行 ID（Run 2）。
+  chain_depth: number // 当前连续追问深度（1~3）。
+  status: InteractionStatus // 当前状态。
+  title?: string // 提问卡片标题。
+  questions: AskUserQuestion[] // 完整题目与所有选项。
+  answers?: AskUserAnswer[] // 用户提交的结构化作答。
+  created_at: string // 创建时间（UTC）。
+  responded_at?: string // 提交、跳过或取消时间（UTC）。
+}
+/** 提交回答或跳过全部提问的响应体。 */
+export interface InteractionRespondResult {
+  run: AgentRun // 触发续跑的新运行（Run 2）。
+  interaction: AgentInteraction // 更新为 submitted 或 skipped 的交互记录。
+}
+/** 取消提问的响应体。 */
+export interface InteractionCancelResult {
+  interaction: AgentInteraction // 更新为 cancelled 的交互记录。
+  user_message?: AgentMessage // 追加的明文可见用户气泡（“已取消本次回答”）。
+}
 /** 服务端维护的有序消息。 */
 export interface AgentMessage {
   plan?: AgentPlan // 此回答已提交的终态计划。
   sources?: AgentSource[] // 关联到此回答的已校验来源。
   artifacts?: AgentArtifact[] // 此回答产生的已确认附件。
+  interaction?: AgentInteraction // 挂在助手消息上的完整 ask_user 问答卡片。
   message_id: string // 稳定的消息标识。
   message_seq: number // 会话内消息顺序。
   role: 'user' | 'assistant' // 由服务端控制的消息角色。
@@ -77,11 +131,14 @@ export interface AgentChat {
   revision: number // 重命名时使用的期望修订号。
   updated_at: string // UTC 时间点。
   current_run_id?: string // 尚未进入终态的运行标识。
+  has_pending_interaction?: boolean // 是否存在待回答的 ask_user 提问。
+  pending_interaction?: AgentInteraction // 当前待回答的完整提问载荷。
   messages?: AgentMessage[] // 快照内容。
 }
 /** 原子运行快照；event_seq 精确对应当前累计内容。 */
 export interface AgentRun {
   plan?: AgentPlan // 当前运行已提交的最新计划。
+  interaction?: AgentInteraction // 本轮调用 ask_user 生成的待回答交互。
   generation_status?: RunStatus // 与status兼容的显式生成维度。
   persistence_status?: PersistenceStatus // 与生成状态独立。
   source?: 'memory' | 'history' // PG快照以已提交事实为准。
@@ -124,6 +181,7 @@ export interface AgentEvent {
     tool_name?: string // 本次实际启动的工具。
     sources?: AgentSource[] // 终态已确认来源。
     artifacts?: AgentArtifact[] // 终态已确认附件。
+    interaction?: AgentInteraction // 终态携带的 ask_user 待回答交互。
     plan_version?: number // run.plan 当前提交版本。
     steps?: AgentPlan['steps'] // run.plan 当前提交步骤。
   }
@@ -167,6 +225,7 @@ export function applyEvent(run: AgentRun, event: AgentEvent): 'applied' | 'dupli
   }
   if (event.payload.sources) run.sources = event.payload.sources
   if (event.payload.artifacts) run.artifacts = event.payload.artifacts
+  if (event.payload.interaction && isAgentInteraction(event.payload.interaction)) run.interaction = event.payload.interaction
   if (event.type === 'run.plan') {
     const next = { plan_version: event.payload.plan_version, steps: event.payload.steps }
     if (isAgentPlan(next) && next.plan_version > (run.plan?.plan_version ?? 0)) run.plan = next
@@ -224,4 +283,21 @@ export function isAgentArtifact(attachment: unknown): attachment is AgentArtifac
     typeof item.name === 'string' && item.name.length > 0 && typeof item.media_type === 'string' &&
     typeof item.byte_size === 'number' && Number.isSafeInteger(item.byte_size) && item.byte_size > 0 && item.byte_size <= 10 * 1024 * 1024 &&
     typeof item.expires_at === 'string' && Number.isFinite(Date.parse(item.expires_at))
+}
+
+/** 校验网络事件或历史记录中的 ask_user 交互结构，防止异常数据破坏渲染。 */
+export function isAgentInteraction(value: unknown): value is AgentInteraction {
+  if (!value || typeof value !== 'object') return false
+  const item = value as Record<string, unknown>
+  const validStatus = item.status === 'pending' || item.status === 'submitted' || item.status === 'skipped' || item.status === 'cancelled'
+  return typeof item.interaction_id === 'string' && item.interaction_id.length > 0 &&
+    typeof item.chat_id === 'string' && typeof item.ask_run_id === 'string' &&
+    typeof item.assistant_message_id === 'string' && validStatus &&
+    Array.isArray(item.questions) && item.questions.length >= 1 && item.questions.length <= 5 &&
+    item.questions.every(raw => {
+      if (!raw || typeof raw !== 'object') return false
+      const q = raw as Record<string, unknown>
+      const validType = q.type === 'single_select' || q.type === 'multi_select' || q.type === 'free_text'
+      return typeof q.id === 'string' && q.id.length > 0 && validType && typeof q.question === 'string' && q.question.length > 0
+    })
 }

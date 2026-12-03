@@ -2,12 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ActionPopover from '@/components/agent/chat/ActionPopover.vue'
+import AskUserPanel from '@/components/agent/chat/AskUserPanel.vue'
 import SessionSidebar from '@/components/agent/chat/SessionSidebar.vue'
 import MessageList from '@/components/agent/chat/MessageList.vue'
 import AppIcon from '@/components/ai/AppIcon.vue'
 import { useAgentChatStore } from '@/stores/agent/chat'
 import { useUserStore } from '@/stores/user'
-import { terminal } from '@/features/agent/chat/model'
+import { terminal, type AskUserAnswer } from '@/features/agent/chat/model'
 
 /** 路由页组合侧栏、阅读区和输入区，业务状态及传输由工作区管理。 */
 const store = useAgentChatStore()
@@ -44,6 +45,7 @@ const runFeedback = computed(() => {
     if (run.tool_name === 'file_download') return '正在下载文件'
     if (run.tool_name === 'pdf_export') return '正在生成 PDF'
     if (run.tool_name === 'text_export') return '正在导出文本文件'
+    if (run.tool_name === 'ask_user') return '正在整理确认问题'
     if (run.tool_name && mcpToolName.test(run.tool_name)) return '正在调用 MCP 工具'
     return '正在运行工具'
   }
@@ -75,11 +77,13 @@ const thinkingLocked = computed(() => !thinkingAllowed.value || !!pendingRequest
 const mcpLocked = computed(() => !!currentRun.value || !!pendingRequest.value || sending.value) // 发送或核对期间不修改本轮授权。
 /** 待核对时展示原请求的 MCP 状态，防止切换会话后把默认状态误认为原授权。 */
 const mcpSelected = computed(() => pendingRequest.value?.mcp ?? allowMcp.value)
+const pendingInteraction = computed(() => !currentRun.value && store.current?.pending_interaction?.status === 'pending' ? store.current.pending_interaction : undefined)
+const interactionSubmitting = computed(() => !!store.interactionSubmitting[store.selected])
 const draft = computed({ get: () => store.drafts[store.selected] ?? '', set: text => { store.drafts[store.selected] = text } })
 const inputRows = computed(() => ({ minRows: mobile.value ? 3 : 4, maxRows: 7 })) // 保存偏好时保持输入尺寸配置稳定。
 const byteCount = computed(() => new TextEncoder().encode(draft.value).byteLength)
 const maxInput = computed(() => store.bootstrap?.limits.max_input_bytes ?? 16384)
-const canSend = computed(() => !!store.current && !!store.bootstrap?.available && !currentRun.value && !!draft.value.trim() && byteCount.value <= maxInput.value && !sending.value && !thinkingSaving.value)
+const canSend = computed(() => !!store.current && !!store.bootstrap?.available && !currentRun.value && !pendingInteraction.value && !!draft.value.trim() && byteCount.value <= maxInput.value && !sending.value && !thinkingSaving.value)
 
 /** 将操作失败统一呈现在一个可访问的提示区域。 */
 async function act(operation: () => Promise<void>): Promise<void> { try { await operation() } catch (error) { await store.report(error) } }
@@ -111,6 +115,24 @@ function submit(): void {
   if (!canSend.value) return
   const mcp = allowMcp.value
   void act(() => store.send(true, true, mcp))
+}
+/** 提交 ask_user 逐题回答。 */
+function submitInteraction(answers: AskUserAnswer[]): void {
+  const item = pendingInteraction.value
+  if (!item || !store.current) return
+  void act(() => store.respondInteraction(store.current!.chat_id, item.interaction_id, 'submit', answers))
+}
+/** 跳过本次全部提问并让模型基于默认继续。 */
+function skipAllInteraction(): void {
+  const item = pendingInteraction.value
+  if (!item || !store.current) return
+  void act(() => store.respondInteraction(store.current!.chat_id, item.interaction_id, 'skip_all'))
+}
+/** 取消待回答提问并解锁普通输入框。 */
+function cancelCurrentInteraction(): void {
+  const item = pendingInteraction.value
+  if (!item || !store.current) return
+  void act(() => store.cancelInteraction(store.current!.chat_id, item.interaction_id))
 }
 /** Ctrl/Cmd+Enter 发送消息，普通 Enter 仍用于多行输入。 */
 function keyboard(event: KeyboardEvent): void { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing && canSend.value) { event.preventDefault(); submit() } }
@@ -169,7 +191,16 @@ onBeforeUnmount(() => {
         :active-reply="activeReply" :has-more="!!store.current.next_cursor" :loading="!!store.pageLoading[store.selected]"
         @older="act(() => store.older(store.selected))" @reconnect="id => act(() => store.reconnect(id))" />
       <div v-else class="agent-empty"><h2>独立的上下文，安静地交流</h2><p>新建会话开始；切换会话时，其他回答会继续生成。</p><a-button type="primary" :disabled="!store.bootstrap" @click="act(store.create)">新建会话</a-button></div>
-      <form v-if="store.current" class="agent-composer" aria-label="发送消息" @submit.prevent="submit">
+      <AskUserPanel
+        v-if="store.current && pendingInteraction"
+        :chat-id="store.current.chat_id"
+        :interaction="pendingInteraction"
+        :submitting="interactionSubmitting"
+        @submit="submitInteraction"
+        @skip-all="skipAllInteraction"
+        @cancel="cancelCurrentInteraction"
+      />
+      <form v-else-if="store.current" class="agent-composer" aria-label="发送消息" @submit.prevent="submit">
         <!-- 输入框与工具栏共用卡片边框，让深度思考固定在输入区左下角。 -->
         <div class="composer-card">
           <a-textarea

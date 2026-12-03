@@ -1,5 +1,5 @@
 import { clientV2 } from './clientV2'
-import type { AgentBootstrap, AgentChat, AgentRun, AgentMessage } from '@/features/agent/chat/model'
+import type { AgentBootstrap, AgentChat, AgentRun, AgentMessage, AskUserAnswer, InteractionCancelResult, InteractionRespondResult } from '@/features/agent/chat/model'
 
 /** 所有资源访问必须提供进程世代，避免服务重启被误判为普通 404。 */
 const query = (instance: string) => `instance_id=${encodeURIComponent(instance)}`
@@ -21,5 +21,23 @@ export const agentChatApi = {
   active: (instance: string, signal?: AbortSignal) => clientV2.request<{ items: AgentRun[] }>(`/agent/runs/active?${query(instance)}`, { signal }),
   run: (instance: string, id: string, signal?: AbortSignal) => clientV2.request<AgentRun>(`/agent/runs/${id}?${query(instance)}`, { signal }),
   stop: (instance: string, id: string, signal?: AbortSignal) => clientV2.request<AgentRun>(`/agent/runs/${id}/stop`, { method: 'POST', body: JSON.stringify({ instance_id: instance }), signal }),
+  /** 提交 ask_user 逐题回答或跳过全部提问，服务端同事务更新交互并启动新运行。 */
+  respondInteraction: (
+    instance: string,
+    chatId: string,
+    interactionId: string,
+    payload: { client_request_id: string; action: 'submit' | 'skip_all'; answers?: AskUserAnswer[] },
+    signal?: AbortSignal
+  ) => clientV2.request<InteractionRespondResult>(`/agent/chats/${chatId}/interactions/${interactionId}/respond`, {
+    method: 'POST',
+    body: JSON.stringify({ instance_id: instance, ...payload }),
+    signal
+  }),
+  /** 取消待回答提问并追加明文用户气泡，立即解锁普通输入框。 */
+  cancelInteraction: (chatId: string, interactionId: string, signal?: AbortSignal) => clientV2.request<InteractionCancelResult>(`/agent/chats/${chatId}/interactions/${interactionId}/cancel`, {
+    method: 'POST',
+    body: '{}',
+    signal
+  }),
   events: (instance: string, id: string, after: number, signal: AbortSignal) => clientV2.requestRaw(`/agent/runs/${id}/events?${query(instance)}&after=${after}`, { signal, headers: { Accept: 'text/event-stream' } })
 }

@@ -9,7 +9,7 @@ import type { AgentRun, AgentChat, AgentMessage } from '@/features/agent/chat/mo
 /** Capture subscription observers to exercise delayed off-screen events without a network model. */
 const observers = vi.hoisted(() => new Map<string, { update: (run: AgentRun) => void }>())
 
-vi.mock('@/api/agentChat', () => ({ agentChatApi: { send: vi.fn(), get: vi.fn(), run: vi.fn(), bootstrap: vi.fn(), list: vi.fn(), active: vi.fn(), create: vi.fn(), messages: vi.fn(), save: vi.fn(), preference: vi.fn(), remove: vi.fn() } }))
+vi.mock('@/api/agentChat', () => ({ agentChatApi: { send: vi.fn(), get: vi.fn(), run: vi.fn(), bootstrap: vi.fn(), list: vi.fn(), active: vi.fn(), create: vi.fn(), messages: vi.fn(), save: vi.fn(), preference: vi.fn(), remove: vi.fn(), respondInteraction: vi.fn(), cancelInteraction: vi.fn() } }))
 vi.mock('@/features/agent/chat/subscriptions', () => ({ RunSubscription: class {
   constructor(run: AgentRun, observer: { update: (run: AgentRun) => void }) { observers.set(run.run_id, observer) }
   close = vi.fn(); start = vi.fn().mockResolvedValue(undefined)
@@ -306,6 +306,88 @@ describe('会话刷新并发保护', () => {
     expect(store.chats.c2).toBeDefined()
     expect(store.drafts.c2).toBe('保留草稿')
     expect(store.selected).toBe('c2')
+    store.dispose()
+  })
+  it('ask_user 提交回答与取消提问后 refreshChat 不复活已处理交互，列表刷新清除过期待回答角标', async () => {
+    const store = workspace()
+    const pendingInteraction = {
+      interaction_id: 'int-1',
+      chat_id: 'c1',
+      ask_run_id: 'r1',
+      assistant_message_id: 'a1',
+      chain_depth: 1,
+      status: 'pending' as const,
+      title: '确认细节',
+      created_at: '2026-12-03T00:00:00Z',
+      questions: [{ id: 'q1', type: 'free_text' as const, question: '目标版本？', allow_custom: false }]
+    }
+    // 将 Run 1 真实放入内存 store.runs，精准回归 CR-02（refreshChat 重放旧 runs 不得复活 pending_interaction）。
+    store.runs.r1 = {
+      run_id: 'r1',
+      chat_id: 'c1',
+      instance_id: 'i1',
+      message_id: 'a1',
+      user_message_id: 'u1',
+      status: 'completed',
+      persistence_status: 'saved',
+      answer: '请先确认',
+      reasoning: '',
+      event_seq: 4,
+      interaction: pendingInteraction,
+      model: {}
+    } as AgentRun
+    store.chats.c1 = {
+      chat_id: 'c1',
+      title: 'one',
+      revision: 2,
+      updated_at: '',
+      has_pending_interaction: true,
+      pending_interaction: pendingInteraction,
+      messages: [
+        { message_id: 'u1', message_seq: 1, role: 'user', text: '帮我规划', reasoning: '', run_id: 'r1', status: 'completed' },
+        { message_id: 'a1', message_seq: 2, role: 'assistant', text: '请先确认', reasoning: '', run_id: 'r1', status: 'completed', interaction: pendingInteraction }
+      ]
+    }
+    const submitted = { ...pendingInteraction, status: 'submitted' as const, response_run_id: 'r2', answers: [{ question_id: 'q1', skipped: false, custom_text: 'v2' }] }
+    const run2 = { run_id: 'r2', chat_id: 'c1', instance_id: 'i1', message_id: 'a2', user_message_id: 'u2', status: 'running', answer: '', reasoning: '', event_seq: 1, model: {} } as AgentRun
+    vi.mocked(agentChatApi.respondInteraction).mockResolvedValueOnce({ run: run2, interaction: submitted })
+    vi.mocked(agentChatApi.get).mockResolvedValueOnce({ ...store.chats.c1, revision: 3, current_run_id: 'r2', has_pending_interaction: false, pending_interaction: undefined, messages: [store.chats.c1.messages![0], { ...store.chats.c1.messages![1], interaction: submitted }] })
+    vi.mocked(agentChatApi.run).mockResolvedValueOnce(run2)
+
+    await store.respondInteraction('c1', 'int-1', 'submit', [{ question_id: 'q1', skipped: false, custom_text: 'v2' }])
+    expect(store.chats.c1.has_pending_interaction).toBe(false)
+    expect(store.chats.c1.pending_interaction).toBeUndefined()
+    expect(store.runs.r1.interaction?.status).toBe('submitted')
+    expect(store.chats.c1.messages?.[1]?.interaction?.status).toBe('submitted')
+    expect(store.runs.r2.run_id).toBe('r2')
+
+    // 取消提问场景同样在内存 runs 中保留发起该交互的运行，确认 refreshChat 后不会复活卡片。
+    const cancelInteraction = { ...pendingInteraction, interaction_id: 'int-2', ask_run_id: 'r2' }
+    const cancelled = { ...cancelInteraction, status: 'cancelled' as const }
+    const cancelMsg: AgentMessage = { message_id: 'u3', message_seq: 5, role: 'user', text: '已取消本次回答', reasoning: '', run_id: 'r2', status: 'completed' }
+    store.runs.r2 = { ...run2, status: 'completed', persistence_status: 'saved', interaction: cancelInteraction }
+    store.chats.c1.current_run_id = undefined
+    store.chats.c1.pending_interaction = cancelInteraction
+    store.chats.c1.has_pending_interaction = true
+    vi.mocked(agentChatApi.cancelInteraction).mockResolvedValueOnce({ interaction: cancelled, user_message: cancelMsg })
+    vi.mocked(agentChatApi.get).mockResolvedValueOnce({ ...store.chats.c1, revision: 4, current_run_id: undefined, has_pending_interaction: false, pending_interaction: undefined, messages: [...(store.chats.c1.messages ?? []), cancelMsg] })
+
+    await store.cancelInteraction('c1', 'int-2')
+    expect(store.chats.c1.has_pending_interaction).toBe(false)
+    expect(store.chats.c1.pending_interaction).toBeUndefined()
+    expect(store.runs.r2.interaction?.status).toBe('cancelled')
+    expect(store.chats.c1.messages?.some(item => item.text === '已取消本次回答')).toBe(true)
+
+    // 回归 CR-04：跨标签页已提交后，restore 列表摘要返回 has_pending_interaction=false 时应清除本地残留待回答标记。
+    store.chats.c1.has_pending_interaction = true
+    store.chats.c1.pending_interaction = cancelInteraction
+    vi.mocked(agentChatApi.bootstrap).mockResolvedValueOnce(store.bootstrap!)
+    vi.mocked(agentChatApi.list).mockResolvedValueOnce({ items: [{ chat_id: 'c1', title: 'one', revision: 5, updated_at: '', has_pending_interaction: false }] })
+    vi.mocked(agentChatApi.active).mockResolvedValueOnce({ items: [] })
+    vi.mocked(agentChatApi.get).mockResolvedValueOnce({ chat_id: 'c1', title: 'one', revision: 5, updated_at: '', has_pending_interaction: false, messages: [] })
+    await store.restore('c1')
+    expect(store.chats.c1.has_pending_interaction).toBe(false)
+    expect(store.chats.c1.pending_interaction).toBeUndefined()
     store.dispose()
   })
 })

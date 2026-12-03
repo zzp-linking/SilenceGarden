@@ -3,9 +3,10 @@ import { defineStore } from 'pinia'
 import { agentChatApi } from '@/api/agentChat'
 import { V2HttpError } from '@/api/clientV2'
 import { useUserStore } from '@/stores/user'
-import { busy, streamFinished, type AgentBootstrap, type AgentChat, type AgentMessage, type AgentRun } from '@/features/agent/chat/model'
+import { busy, streamFinished, type AgentBootstrap, type AgentChat, type AgentInteraction, type AgentMessage, type AgentRun, type AskUserAnswer } from '@/features/agent/chat/model'
 import { RunSubscription, type ConnectionState } from '@/features/agent/chat/subscriptions'
 import { extendHistoryCoverage, type HistoryCoverageRange } from '@/features/agent/chat/historyCoverage'
+import { clearAllInteractionDrafts, clearChatInteractionDrafts, clearInteractionDraft, pruneExpiredInteractionDrafts } from '@/features/agent/chat/interactionDrafts'
 
 /** 账号范围内的临时工作区，不持久化消息、草稿或幂等载荷。 */
 export const useAgentChatStore = defineStore('agent-chat', () => {
@@ -16,6 +17,8 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
   const connections = reactive<Record<string, ConnectionState>>({}) // 网络状态与真实运行状态分别维护。
   const pending = reactive<Record<string, { key: string; text: string; thinking: boolean; download: boolean; exportFile: boolean; mcp: boolean }>>({}) // 保留原文本、模式、附件与 MCP 授权及幂等键。
   const sending = reactive<Record<string, boolean>>({}) // 防止界面重复点击，最终仍由服务端保证原子性。
+  const interactionSubmitting = reactive<Record<string, boolean>>({}) // 按会话标识记录 ask_user 提交/跳过/取消中状态。
+  const interactionPendingKeys = reactive<Record<string, { interactionId: string; signature: string; key: string }>>({}) // 弱网重试时复用同一幂等键。
   const selected = shallowRef('') // 仅控制视图选择；路由也可保留会话标识。
   const notice = shallowRef('') // 单一且适度播报的状态与错误提示区。
   const loading = shallowRef(false) // 工作区初始发现状态。
@@ -37,12 +40,12 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
     epoch++; lifetime.abort(); lifetime = new AbortController()
     for (const sub of subscriptions.values()) sub.close()
     subscriptions.clear(); refreshTickets.clear(); historyRanges.clear()
-    for (const values of [chats, runs, drafts, connections, pending, sending]) for (const key of Object.keys(values)) delete values[key]
+    for (const values of [chats, runs, drafts, connections, pending, sending, interactionSubmitting, interactionPendingKeys]) for (const key of Object.keys(values)) delete values[key]
     selected.value = ''; bootstrap.value = null; loading.value = false; notice.value = ''; listCursor.value = ''; deleted.clear()
     for (const key of Object.keys(pageLoading)) delete pageLoading[key]
     for (const key of Object.keys(preferenceSaving)) delete preferenceSaving[key]
   }
-  watch(() => useUserStore().user?.id, () => dispose(), { flush: 'sync' })
+  watch(() => useUserStore().user?.id, () => { clearAllInteractionDrafts(); dispose() }, { flush: 'sync' })
 
   /** 提供安全用户反馈；世代变化时重新读取启动信息并清理旧临时状态。 */
   async function report(error: unknown): Promise<void> {
@@ -65,12 +68,20 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
     // 工具结果提交不确定时，历史可恢复比内存更完整的来源。仅覆盖临时助手投影。
     if (!message || !committedMessages.has(toRaw(message))) {
       // 预分配助手 ID 不代表 PG 存在回答行。历史中断快照可移除临时占位。
-      if (chat && run.source === 'history' && run.persistence_status === 'saved' && run.status === 'interrupted' && !run.answer && !run.reasoning && !run.sources?.length && !run.artifacts?.length && !run.plan) {
+      if (chat && run.source === 'history' && run.persistence_status === 'saved' && run.status === 'interrupted' && !run.answer && !run.reasoning && !run.sources?.length && !run.artifacts?.length && !run.plan && !run.interaction) {
         chat.messages = chat.messages?.filter(message => message.message_id !== run.message_id)
         const input = chat.messages?.find(message => message.message_id === run.user_message_id)
         if (input) Object.assign(input, { status: 'interrupted', reason: run.reason })
       } else if (message) {
-        Object.assign(message, { text: run.answer, reasoning: run.reasoning, status: run.status, reason: run.reason, sources: run.sources, artifacts: run.artifacts, plan: run.plan })
+        Object.assign(message, { text: run.answer, reasoning: run.reasoning, status: run.status, reason: run.reason, sources: run.sources, artifacts: run.artifacts, plan: run.plan, interaction: run.interaction ?? message.interaction })
+      }
+    }
+    if (chat && syncCurrent && run.interaction?.status === 'pending') {
+      // 仅在实时推进（syncCurrent=true）且该交互尚未在历史中进入终态时挂载待回答卡片，避免 refreshChat 复活已提交/取消的交互。
+      const settled = chat.messages?.some(item => item.interaction?.interaction_id === run.interaction!.interaction_id && item.interaction.status !== 'pending')
+      if (!settled) {
+        chat.has_pending_interaction = true
+        chat.pending_interaction = run.interaction
       }
     }
     if (chat && syncCurrent) {
@@ -148,7 +159,18 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
     }
     const watermark = chat.watermark ?? (chat.messages ?? []).reduce((seq, message) => Math.max(seq, message.message_seq), 0)
     const cursor = rememberPage(id, 0, chat.next_cursor, watermark)
-    chats[id] = { ...chat, messages: [...merged.values()].sort((a, b) => a.message_seq - b.message_seq), next_cursor: cursor }
+    // 以数据库返回的已提交交互状态同步刷新内存中的旧运行快照，防止跨标签页提交/取消后内存仍滞留 pending。
+    for (const m of chat.messages ?? []) {
+      if (m.interaction && runs[m.interaction.ask_run_id]) {
+        runs[m.interaction.ask_run_id].interaction = m.interaction
+      }
+    }
+    chats[id] = {
+      ...chat,
+      has_pending_interaction: Boolean(chat.has_pending_interaction || chat.pending_interaction?.status === 'pending'),
+      messages: [...merged.values()].sort((a, b) => a.message_seq - b.message_seq),
+      next_cursor: cursor
+    }
     for (const run of Object.values(runs)) if (run.chat_id === id) accept(run, false)
     // 流式终态可能先于 REST 返回，清除快照中已经结束的当前运行。
     if (chat.current_run_id && runs[chat.current_run_id] && !busy(runs[chat.current_run_id])) { chats[id].current_run_id = undefined; chat.current_run_id = undefined }
@@ -163,7 +185,7 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
     epoch++; lifetime.abort(); lifetime = new AbortController()
     for (const sub of subscriptions.values()) sub.close()
     subscriptions.clear(); refreshTickets.clear(); historyRanges.clear()
-    for (const values of [runs, connections, sending, pageLoading, preferenceSaving]) for (const key of Object.keys(values)) delete values[key]
+    for (const values of [runs, connections, sending, pageLoading, preferenceSaving, interactionSubmitting]) for (const key of Object.keys(values)) delete values[key]
     for (const chat of Object.values(chats)) {
       // 旧页可能混有尚未提交的输出，必须重新向PG取事实，不能跨世代继续合并。
       chat.current_run_id = undefined
@@ -176,6 +198,7 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
 
   /** 刷新发现全部活动运行，包括其他标签页及非当前会话创建的运行。 */
   async function restore(preferred = selected.value): Promise<void> {
+    pruneExpiredInteractionDrafts()
     const generation = epoch; const selection = selected.value; loading.value = true
     try {
       const boot = await agentChatApi.bootstrap(lifetime.signal)
@@ -190,7 +213,15 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
       listCursor.value = summaries.next_cursor ?? ''
       for (const [id, original] of known) if (!summaries.next_cursor && !ids.has(id) && chats[id] === original) { delete chats[id]; delete drafts[id]; historyRanges.delete(id) }
       for (const c of summaries.items) {
-        if (!deleted.has(c.chat_id) && (!chats[c.chat_id] || chats[c.chat_id].revision <= c.revision)) chats[c.chat_id] = { ...chats[c.chat_id], ...c }
+        if (!deleted.has(c.chat_id) && (!chats[c.chat_id] || chats[c.chat_id].revision <= c.revision)) {
+          const hasPending = Boolean(c.has_pending_interaction)
+          chats[c.chat_id] = {
+            ...chats[c.chat_id],
+            ...c,
+            has_pending_interaction: hasPending,
+            pending_interaction: hasPending ? chats[c.chat_id]?.pending_interaction : undefined
+          }
+        }
       }
       for (const run of active.items) attach(run)
       let restoredPreferred = false // 已独立恢复的目标不再重复请求同一最新页。
@@ -229,7 +260,8 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
     if (generation !== epoch) return
     deleted.add(id); refreshTickets.delete(id)
     for (const run of Object.values(runs)) if (run.chat_id === id) { subscriptions.get(run.run_id)?.close(); subscriptions.delete(run.run_id); delete runs[run.run_id]; delete connections[run.run_id] }
-    delete chats[id]; delete drafts[id]; delete pending[id]; historyRanges.delete(id)
+    delete chats[id]; delete drafts[id]; delete pending[id]; delete interactionPendingKeys[id]; historyRanges.delete(id)
+    clearChatInteractionDrafts(id)
     if (selected.value === id) selected.value = list.value[0]?.chat_id ?? ''
     if (selected.value) await refreshChat(selected.value)
   }
@@ -295,7 +327,17 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
     try {
       const page = await agentChatApi.list(bootstrap.value.instance_id, lifetime.signal, listCursor.value)
       if (generation !== epoch) return
-      for (const c of page.items) if (!deleted.has(c.chat_id) && (!chats[c.chat_id] || chats[c.chat_id].revision <= c.revision)) chats[c.chat_id] = { ...chats[c.chat_id], ...c }
+      for (const c of page.items) {
+        if (!deleted.has(c.chat_id) && (!chats[c.chat_id] || chats[c.chat_id].revision <= c.revision)) {
+          const hasPending = Boolean(c.has_pending_interaction)
+          chats[c.chat_id] = {
+            ...chats[c.chat_id],
+            ...c,
+            has_pending_interaction: hasPending,
+            pending_interaction: hasPending ? chats[c.chat_id]?.pending_interaction : undefined
+          }
+        }
+      }
       listCursor.value = page.next_cursor ?? ''
     } finally { if (generation === epoch) loading.value = false }
   }
@@ -321,11 +363,102 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
       if (selected.value === run.chat_id) notice.value = ''
     }
   }
+  /** 同步服务端返回的最新交互状态到会话、内存运行快照与对应智能助手消息，并按需追加明文取消气泡。 */
+  function applyInteractionUpdate(chatId: string, interaction: AgentInteraction, userMessage?: AgentMessage): void {
+    // 同步刷新内存中发起提问的那次运行快照，防止后续 refreshChat 重放旧 pending 交互。
+    if (runs[interaction.ask_run_id]) {
+      runs[interaction.ask_run_id].interaction = interaction
+    }
+    const chat = chats[chatId]
+    if (!chat) return
+    if (interaction.status !== 'pending') {
+      if (chat.pending_interaction?.interaction_id === interaction.interaction_id) {
+        chat.pending_interaction = undefined
+      }
+      chat.has_pending_interaction = false
+      clearInteractionDraft(chatId, interaction.interaction_id)
+    } else {
+      chat.has_pending_interaction = true
+      chat.pending_interaction = interaction
+    }
+    const messages = chat.messages ?? []
+    const target = messages.find(message => message.message_id === interaction.assistant_message_id)
+      ?? messages.find(message => message.run_id === interaction.ask_run_id && message.role === 'assistant')
+    if (target) target.interaction = interaction
+    if (userMessage) {
+      committedMessages.add(toRaw(userMessage))
+      const merged = new Map(messages.map(item => [item.message_id, item]))
+      merged.set(userMessage.message_id, userMessage)
+      chat.messages = [...merged.values()].sort((a, b) => a.message_seq - b.message_seq)
+    }
+  }
+  /** 提交 ask_user 逐题回答或跳过全部提问，成功后更新助手卡片并订阅新运行续跑。 */
+  async function respondInteraction(
+    chatId: string,
+    interactionId: string,
+    action: 'submit' | 'skip_all',
+    answers?: AskUserAnswer[]
+  ): Promise<void> {
+    if (!bootstrap.value || !chatId || !interactionId || interactionSubmitting[chatId]) return
+    const signature = JSON.stringify({ action, answers: answers ?? [] })
+    const existing = interactionPendingKeys[chatId]
+    const requestKey = existing && existing.interactionId === interactionId && existing.signature === signature
+      ? existing.key
+      : crypto.randomUUID()
+    interactionPendingKeys[chatId] = { interactionId, signature, key: requestKey }
+    interactionSubmitting[chatId] = true
+    const generation = epoch
+    try {
+      const result = await agentChatApi.respondInteraction(
+        bootstrap.value.instance_id,
+        chatId,
+        interactionId,
+        { client_request_id: requestKey, action, answers },
+        lifetime.signal
+      )
+      if (generation !== epoch || deleted.has(chatId)) return
+      delete interactionPendingKeys[chatId]
+      applyInteractionUpdate(chatId, result.interaction)
+      attach(result.run)
+      await refreshChat(chatId)
+      if (generation === epoch && selected.value === chatId) notice.value = ''
+    } catch (error) {
+      if (generation !== epoch) return
+      if (error instanceof V2HttpError && error.status < 500 && error.apiError.code !== 'AGENT_INSTANCE_CHANGED') {
+        delete interactionPendingKeys[chatId]
+        if (error.status === 409) void refreshChat(chatId).catch(report)
+      }
+      throw error
+    } finally {
+      if (generation === epoch) interactionSubmitting[chatId] = false
+    }
+  }
+  /** 取消待回答提问并追加明文用户气泡“已取消本次回答”，立即解锁普通聊天框。 */
+  async function cancelInteraction(chatId: string, interactionId: string): Promise<void> {
+    if (!bootstrap.value || !chatId || !interactionId || interactionSubmitting[chatId]) return
+    interactionSubmitting[chatId] = true
+    const generation = epoch
+    try {
+      const result = await agentChatApi.cancelInteraction(chatId, interactionId, lifetime.signal)
+      if (generation !== epoch || deleted.has(chatId)) return
+      delete interactionPendingKeys[chatId]
+      applyInteractionUpdate(chatId, result.interaction, result.user_message)
+      await refreshChat(chatId)
+      if (generation === epoch && selected.value === chatId) notice.value = ''
+    } catch (error) {
+      if (generation === epoch && error instanceof V2HttpError && error.status === 409) {
+        void refreshChat(chatId).catch(report)
+      }
+      throw error
+    } finally {
+      if (generation === epoch) interactionSubmitting[chatId] = false
+    }
+  }
   /** 显式重试只恢复订阅，不重新生成回答。 */
   async function reconnect(id: string): Promise<void> {
     if (!bootstrap.value) return
     const generation = epoch; const run = await agentChatApi.run(bootstrap.value.instance_id, id, lifetime.signal)
     if (generation === epoch) { subscriptions.get(id)?.close(); subscriptions.delete(id); attach(run) }
   }
-  return { bootstrap, chats, runs, drafts, connections, pending, sending, selected, notice, loading, current, list, listCursor, pageLoading, preferenceSaving, restore, select, create, rename, remove, send, stop, reconnect, dispose, report, setThinking, older, moreChats, save }
+  return { bootstrap, chats, runs, drafts, connections, pending, sending, interactionSubmitting, selected, notice, loading, current, list, listCursor, pageLoading, preferenceSaving, restore, select, create, rename, remove, send, stop, reconnect, dispose, report, setThinking, older, moreChats, save, respondInteraction, cancelInteraction }
 })

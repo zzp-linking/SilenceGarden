@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import MarkdownContent from '@/components/ai/MarkdownContent.vue'
+import InteractionCard from './InteractionCard.vue'
 import MessageResources from './MessageResources.vue'
 import RunPlan from './RunPlan.vue'
 import { terminal, type AgentMessage } from '@/features/agent/chat/model'
@@ -66,7 +67,9 @@ watch(() => props.loading, async value => { if (!value && anchor) { await nextTi
         <details v-if="message.reasoning" class="reasoning"><summary>思考过程</summary><pre>{{ message.reasoning }}</pre></details>
         <p v-if="message.role === 'user'" class="user-text">{{ message.text }}</p>
         <!-- 复用既有渲染器，禁用原始 HTML 并净化 Markdown 和代码输出。 -->
-        <MarkdownContent v-else :source="message.text" :max-chars="524288" />
+        <MarkdownContent v-else-if="message.text" :source="message.text" :max-chars="524288" />
+        <!-- 挂在智能助手消息上的结构化提问卡片，默认展开展示全部选项和用户作答。 -->
+        <InteractionCard v-if="message.role === 'assistant' && message.interaction" :interaction="message.interaction" />
         <MessageResources v-if="message.sources?.length || message.artifacts?.length"
           :sources="message.sources" :artifacts="message.artifacts" />
         <p v-if="message.role === 'assistant' && (message.message_id !== activeReply?.messageId || terminal(message.status))" class="message-state">{{ labels[message.status] }}<span v-if="message.reason && message.status !== 'completed'"> · {{ message.reason }}</span></p>
