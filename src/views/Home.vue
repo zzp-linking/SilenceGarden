@@ -277,6 +277,14 @@ const gardenPaths = [
   },
   {
     number: '01',
+    label: '超级智能体',
+    title: '入暮之诗',
+    description: '把繁复的问题交予同行者，循迹成章。',
+    to: '/agent/chat',
+    symbol: 'dusk',
+  },
+  {
+    number: '02',
     label: '文字 · 文章',
     title: '砥砺',
     description: '写下那些尚未抵达的答案。',
@@ -284,7 +292,7 @@ const gardenPaths = [
     symbol: 'bamboo',
   },
   {
-    number: '02',
+    number: '03',
     label: '文字 · 诗歌',
     title: '默书',
     description: '在旧句与新意之间停一停。',
@@ -292,7 +300,7 @@ const gardenPaths = [
     symbol: 'leaf',
   },
   {
-    number: '03',
+    number: '04',
     label: '声音 · 琴室',
     title: '抚琴',
     description: '让一段旋律替沉默说话。',
@@ -1128,6 +1136,31 @@ onBeforeUnmount(() => {
   transform: rotate(45deg);
 }
 
+/* 「入暮之诗」图标：以细环与斜线呼应暮色星轨意象，与其余手绘线条风保持一致。 */
+.path-symbol-dusk::before,
+.path-symbol-dusk::after {
+  position: absolute;
+  content: '';
+}
+
+.path-symbol-dusk::before {
+  top: 0.45rem;
+  left: 0.45rem;
+  width: 1.85rem;
+  height: 1.85rem;
+  border: 1px solid @green-deep;
+  border-radius: 50%;
+}
+
+.path-symbol-dusk::after {
+  top: 0.2rem;
+  left: 1.35rem;
+  width: 1px;
+  height: 2.35rem;
+  background: @green;
+  transform: rotate(32deg);
+}
+
 .path-symbol-string::before,
 .path-symbol-string::after {
   position: absolute;
@@ -1801,13 +1834,15 @@ onBeforeUnmount(() => {
   }
 
   .chapter-preface {
-    gap: 4rem;
-    padding-top: 6.8rem;
-    padding-bottom: 4.4rem;
+    gap: 3.4rem;
+    padding-top: 6.2rem;
+    padding-bottom: 3.6rem;
   }
 
   .chapter-preface .path-card {
-    min-height: 5.25rem;
+    min-height: 4.85rem;
+    padding-top: 0.78rem;
+    padding-bottom: 0.78rem;
   }
 
   .chapter-preface .path-content strong {

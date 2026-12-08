@@ -25,12 +25,15 @@ const form = reactive({
 
 watch(
   () => props.service,
-  service => {
+  (service, previous) => {
     form.enabled = service.enabled
     form.timeout_ms = service.timeout_ms
     form.max_concurrency = service.max_concurrency
     error.value = ''
-    notice.value = ''
+    // 仅在切换到其他服务时清空提示，避免保存成功后回写同服务快照把成功提示立刻清掉。
+    if (previous && previous.service_key !== service.service_key) {
+      notice.value = ''
+    }
   },
   { immediate: true },
 )
@@ -106,7 +109,8 @@ async function save() {
       message="停用开关会拦截该服务下的全部 Key（含内部受控 Key）。超时、票据有效期和最大像素等进程参数由 render-mcp/.env 维护；站内 Agent 使用渲染能力时，请在本服务「API Key」页签签发内部受控 Key 并录入「工具管理 → HTML 渲染 PNG / PDF」。"
     />
 
-    <a-form layout="vertical" class="settings-form" @finish="save">
+    <!-- 必须绑定 :model，Ant Design Vue 的 a-form 才会在提交时触发 @finish -->
+    <a-form :model="form" layout="vertical" class="settings-form" @finish="save">
       <a-form-item label="允许对外调用">
         <a-switch
           v-model:checked="form.enabled"

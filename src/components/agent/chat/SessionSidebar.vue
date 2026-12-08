@@ -73,7 +73,9 @@ function save(): void {
 function askDelete(chat: AgentChat, close: () => void): void {
   if (chat.current_run_id) return
   close()
-  deleting.value = chat.chat_id
+  emit('remove', chat.chat_id)
+  // 删除会话不弹窗确认
+  // deleting.value = chat.chat_id
 }
 
 /** 确认时再检查最新会话状态，处理弹窗打开后才开始运行的情况。 */

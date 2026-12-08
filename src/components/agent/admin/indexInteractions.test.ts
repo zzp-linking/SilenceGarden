@@ -9,9 +9,10 @@ import DocumentEditor from './DocumentEditor.vue'
 import DocumentIndexActions from './DocumentIndexActions.vue'
 import DocumentPanel from './DocumentPanel.vue'
 import BookPicker from './BookPicker.vue'
+import KnowledgeSearch from './KnowledgeSearch.vue'
 
 vi.mock('@/api/agentAdmin', () => ({ agentAdminApi: { saveDocument: vi.fn(), upload: vi.fn(), documents: vi.fn() } }))
-vi.mock('@/api/agentIndexAdmin', () => ({ agentIndexAdminApi: { document: vi.fn(), clear: vi.fn() } }))
+vi.mock('@/api/agentIndexAdmin', () => ({ agentIndexAdminApi: { document: vi.fn(), clear: vi.fn(), search: vi.fn() } }))
 const id = '01900000-0000-7000-8000-000000000001'
 const stamp = '2026-11-05T00:00:00Z'
 const document: KnowledgeDocument = { id, knowledge_base_id: id, book_id: id, title: '标题', tags: ['vue'], revision: 2, source: { id, original_name: 'source.md', media_type: 'text/markdown', byte_size: 20, sha256: 'a'.repeat(64) }, created_at: stamp, updated_at: stamp, index: { index_revision: 1, active_version_id: null, profile_id: null, chunk_count: 0, busy: true, item: { id, document_id: id, state: 'queued', phase: 'queued', index_version_id: null, completed_chunks: 0, total_chunks: 0, created_at: stamp, updated_at: stamp } } }
@@ -101,5 +102,51 @@ describe('index busy UI boundaries', () => {
     expect(agentIndexAdminApi.document).not.toHaveBeenCalled()
     expect(agentIndexAdminApi.clear).not.toHaveBeenCalled()
     wrapper.unmount()
+  })
+  /** 检索验证结果同时展示按 1 - distance 换算的相似度与原始距离，便于对照最低相似度配置。 */
+  it('检索验证命中结果同时展示相似度与距离', async () => {
+    vi.mocked(agentIndexAdminApi.search).mockResolvedValue({
+      status: 'found',
+      profile_id: id,
+      space_id: id,
+      hits: [{
+        chunk_id: id,
+        document_id: id,
+        knowledge_base_id: id,
+        source_asset_id: id,
+        index_version_id: id,
+        profile_id: id,
+        source_sha256: 'a'.repeat(64),
+        canonical_sha256: 'b'.repeat(64),
+        title: 'Webpack5 核心原理',
+        book_id: id,
+        book_name: 'Webpack5 核心原理与应用实践',
+        tags: ['webpack'],
+        original_name: 'webpack.md',
+        ordinal: 0,
+        text: 'Webpack 构建流程说明',
+        tokens: 32,
+        heading: ['核心原理'],
+        source_spans: [{ start: 0, end: 24 }],
+        distance: 0.373,
+      }],
+    })
+    /** textarea：双向绑定查询输入框，保留组件原本的表单提交流程。 */
+    const textarea = defineComponent({
+      props: { value: String },
+      emits: ['update:value'],
+      template: '<textarea :value="value" @input="$emit(\'update:value\', $event.target.value)" />',
+    })
+    const wrapper = shallowMount(KnowledgeSearch, {
+      props: { baseId: id, ready: true, refreshKey: 0 },
+      global: { stubs: { ...stubs, ACard: container, ATextarea: textarea, AInputNumber: input } },
+    })
+    try {
+      await wrapper.get('textarea').setValue('webpack')
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(wrapper.text()).toContain('相似度 0.6270')
+      expect(wrapper.text()).toContain('距离 0.3730')
+    } finally { wrapper.unmount() }
   })
 })

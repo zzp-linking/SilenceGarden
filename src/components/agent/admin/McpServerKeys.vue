@@ -245,7 +245,8 @@ onScopeDispose(() => {
     <template #extra>
       <a-button type="primary" :disabled="issueDisabled || reading || busy" @click="openCreate()">创建 Key</a-button>
     </template>
-    <a-form layout="inline" class="key-filters" @finish="applyFilters">
+    <!-- 必须绑定 :model，Ant Design Vue 的 a-form 才会在提交时触发 @finish -->
+    <a-form :model="filters" layout="inline" class="key-filters" @finish="applyFilters">
       <a-form-item label="标题" html-for="mcp-key-filter-title">
         <a-input id="mcp-key-filter-title" v-model:value="filters.title" allow-clear />
       </a-form-item>

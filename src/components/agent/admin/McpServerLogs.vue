@@ -69,7 +69,8 @@ watch(
 
 <template>
   <a-card size="small" :title="`${service.display_name} · 调用日志`">
-    <a-form class="log-filters" layout="inline" @finish="applyFilters">
+    <!-- 必须绑定 :model，Ant Design Vue 的 a-form 才会在提交时触发 @finish -->
+    <a-form :model="filters" class="log-filters" layout="inline" @finish="applyFilters">
       <a-form-item label="Key ID" html-for="mcp-log-key">
         <a-input id="mcp-log-key" v-model:value="filters.key" allow-clear />
       </a-form-item>

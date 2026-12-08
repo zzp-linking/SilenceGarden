@@ -6,6 +6,8 @@ import AskUserPanel from '@/components/agent/chat/AskUserPanel.vue'
 import SessionSidebar from '@/components/agent/chat/SessionSidebar.vue'
 import MessageList from '@/components/agent/chat/MessageList.vue'
 import AppIcon from '@/components/ai/AppIcon.vue'
+import ToastHost from '@/components/ai/ToastHost.vue'
+import AccountMenu from '@/components/auth/AccountMenu.vue'
 import { useAgentChatStore } from '@/stores/agent/chat'
 import { useUserStore } from '@/stores/user'
 import { terminal, type AskUserAnswer } from '@/features/agent/chat/model'
@@ -19,7 +21,8 @@ const router = useRouter()
 const narrowScreen = typeof window !== 'undefined' ? window.matchMedia?.('(max-width: 767px)') : undefined
 const mobile = shallowRef(narrowScreen?.matches ?? false)
 const drawer = shallowRef(false) // 仅控制窄屏导航展示。
-const allowMcp = shallowRef(false) // 外部 MCP 默认关闭，选择仅在当前会话内保留。
+const defaultAllowMcp = true // 外部 MCP 默认开启，切换或新建会话时恢复此默认值。
+const allowMcp = shallowRef(defaultAllowMcp) // 当前会话的外部 MCP 授权状态，手动调整仅在当前会话内保留。
 const mcpOpen = shallowRef(false) // 控制发送键旁箭头的单项菜单。
 const mcpToolName = /^mcp_[a-z][a-z0-9_]{0,23}_[0-9a-f]{16}$/ // 只识别后端固定命名空间。
 const currentRun = computed(() => store.current?.current_run_id ? store.runs[store.current.current_run_id] : undefined)
@@ -136,16 +139,29 @@ function cancelCurrentInteraction(): void {
 }
 /** Ctrl/Cmd+Enter 发送消息，普通 Enter 仍用于多行输入。 */
 function keyboard(event: KeyboardEvent): void { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing && canSend.value) { event.preventDefault(); submit() } }
+/** 提取路由查询中的会话 ID，供首次载入与改密完成后恢复定位。 */
+function initialChatId(): string {
+  return typeof route.query.chat === 'string' ? route.query.chat : ''
+}
+// 切换、恢复或新建会话时，将 MCP 授权重置为默认开启，并收起菜单、同步路由参数。
 watch(() => store.selected, id => {
-  allowMcp.value = false
+  allowMcp.value = defaultAllowMcp
   mcpOpen.value = false
   void router.replace({ query: id ? { chat: id } : {} })
 })
 watch(mcpLocked, locked => {
   if (locked) mcpOpen.value = false
 })
+// 演示账号首次登录尚未改密时，后端会拒绝业务接口；待改密完成后自动恢复工作区。
+watch(() => user.mustChangePassword, (required, previous) => {
+  if (previous && !required && user.isAuthenticated) {
+    void act(() => store.restore(initialChatId()))
+  }
+})
 onMounted(() => {
-  void act(() => store.restore(typeof route.query.chat === 'string' ? route.query.chat : ''))
+  if (!user.mustChangePassword) {
+    void act(() => store.restore(initialChatId()))
+  }
   narrowScreen?.addEventListener('change', updateViewport)
 })
 onBeforeUnmount(() => {
@@ -178,7 +194,9 @@ onBeforeUnmount(() => {
           >
             <AppIcon name="refresh-cw" :size="16" />
           </button>
+          <RouterLink class="header-link" to="/">返回首页</RouterLink>
           <RouterLink v-if="user.user?.role === 'admin'" class="header-link" to="/admin/agent/model-configs">模型管理</RouterLink>
+          <AccountMenu v-if="user.isAuthenticated" />
         </div>
       </header>
       <!-- 会话快照尚未载入时，用户仍可处理断线并重新获取输出。 -->
@@ -226,7 +244,7 @@ onBeforeUnmount(() => {
                 <template #default="{ close }">
                   <button
                     type="button" class="mcp-option" :class="{ 'is-selected': mcpSelected }"
-                    :aria-pressed="mcpSelected" title="启用后，本轮所需参数可能发送给外部服务"
+                    :aria-pressed="mcpSelected" title="百度地图等MCP服务"
                     @click="toggleMcp(close)"
                   >
                     <span>MCP 工具</span>
@@ -261,6 +279,7 @@ onBeforeUnmount(() => {
         </div>
       </form>
     </main>
+    <ToastHost />
   </div>
 </template>
 

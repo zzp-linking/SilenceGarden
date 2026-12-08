@@ -3,12 +3,19 @@ import { computed, shallowRef } from 'vue'
 import AppIcon from '@/components/ai/AppIcon.vue'
 import type { AgentInteraction, AskUserAnswer } from '@/features/agent/chat/model'
 
-/** 挂在智能助手消息内的问答记录卡片，默认展开呈现所有预设选项及用户作答结果。 */
+/**
+ * 挂在智能助手消息内的问答记录卡片。
+ * - 待回答（pending）时只渲染一条带呼吸流光的轻量提示，题目与选项统一由底部 AskUserPanel 承载，避免上下重复；
+ * - 已提交 / 已跳过 / 已取消后渲染记录卡片，默认收起只露出标题行，展开后呈现所有预设选项及用户作答结果。
+ */
 const props = defineProps<{
   interaction: AgentInteraction
 }>()
 
-const expanded = shallowRef(true) // 按约定默认展开，长对话时允许用户手动收起。
+const expanded = shallowRef(false) // 记录态默认收起，避免多轮问答撑长消息流；用户可手动展开查看作答详情。
+
+/** 是否处于等待用户作答阶段；此阶段只展示占位提示，不展开题目详情。 */
+const isPending = computed(() => props.interaction.status === 'pending')
 
 const statusLabel = computed(() => {
   switch (props.interaction.status) {
@@ -37,7 +44,23 @@ function isSelected(questionId: string, value: string): boolean {
 </script>
 
 <template>
-  <section class="interaction-card" :data-status="interaction.status" aria-label="智能助手提问记录">
+  <!-- 待回答：仅展示等待提示 + 呼吸流光，真正的作答交互在底部面板 -->
+  <div
+    v-if="isPending"
+    class="interaction-waiting"
+    role="status"
+    aria-live="polite"
+    aria-label="智能助手正在等待您的回答"
+  >
+    <span class="waiting-dot" aria-hidden="true" />
+    <span class="waiting-text">等待您在下方回答</span>
+    <span class="waiting-meta">
+      {{ interaction.title || '需要您的确认' }} · 共 {{ interaction.questions.length }} 题
+    </span>
+  </div>
+
+  <!-- 记录态：完整展示题目、选项与作答结果 -->
+  <section v-else class="interaction-card" :data-status="interaction.status" aria-label="智能助手提问记录">
     <header class="card-header">
       <div class="card-title-group">
         <span class="status-pill" :data-status="interaction.status">{{ statusLabel }}</span>
@@ -100,15 +123,86 @@ function isSelected(questionId: string, value: string): boolean {
 </template>
 
 <style scoped>
+/* ===== 待回答占位：呼吸边框光晕 + 文字流光扫过 ===== */
+.interaction-waiting {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 10px 0;
+  padding: 7px 14px;
+  border: 1px solid var(--agent-primary);
+  border-radius: 999px;
+  background: var(--agent-selected);
+  font-size: 13px;
+  animation: waiting-breathe 2.4s ease-in-out infinite;
+}
+.waiting-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--agent-primary);
+  animation: waiting-dot-pulse 2.4s ease-in-out infinite;
+}
+/* 文字流光：主色文字上叠一道高光渐变，通过 background-position 平移形成扫光 */
+.waiting-text {
+  font-weight: 600;
+  color: var(--agent-primary);
+  background: linear-gradient(
+    100deg,
+    var(--agent-primary) 0%,
+    var(--agent-primary) 40%,
+    rgba(255, 255, 255, 0.95) 50%,
+    var(--agent-primary) 60%,
+    var(--agent-primary) 100%
+  );
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: waiting-shimmer 2.4s linear infinite;
+}
+.waiting-meta {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--agent-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@keyframes waiting-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(124, 58, 237, 0.08); }
+  50% { box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.16), 0 0 14px rgba(124, 58, 237, 0.22); }
+}
+@keyframes waiting-dot-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+@keyframes waiting-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: -150% 0; }
+}
+/* 尊重系统“减少动态效果”设置：关闭动画，仅保留静态高亮 */
+@media (prefers-reduced-motion: reduce) {
+  .interaction-waiting,
+  .waiting-dot,
+  .waiting-text {
+    animation: none;
+  }
+  .waiting-text {
+    -webkit-text-fill-color: currentColor;
+    background: none;
+  }
+}
+
 .interaction-card {
   margin: 12px 0;
   border: 1px solid var(--agent-border);
   border-radius: 10px;
   background: var(--agent-canvas);
   overflow: hidden;
-}
-.interaction-card[data-status="pending"] {
-  border-color: var(--agent-primary);
 }
 .card-header {
   display: flex;
