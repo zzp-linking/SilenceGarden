@@ -52,7 +52,7 @@ const runFeedback = computed(() => {
     if (run.tool_name && mcpToolName.test(run.tool_name)) return '正在调用 MCP 工具'
     return '正在运行工具'
   }
-  if (run.activity === 'model_processing') return '模型正在处理请求'
+  if (run.activity === 'model_processing') return '正在思考'
   return '正在生成回答'
 })
 /** 只将活动绑定到本次运行的助手消息，等待消息快照时保留工作区的重连入口。 */
