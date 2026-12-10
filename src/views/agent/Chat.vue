@@ -44,16 +44,18 @@ const runFeedback = computed(() => {
     if (run.tool_name === 'knowledge_search') return '正在检索知识库'
     if (run.tool_name === 'history_recall') return '正在回查本会话历史'
     if (run.tool_name === 'web_search') return '正在搜索网页'
+    if (run.tool_name === 'image_search') return '正在搜索图片'
     if (run.tool_name === 'web_fetch') return '正在读取网页正文'
     if (run.tool_name === 'file_download') return '正在下载文件'
     if (run.tool_name === 'pdf_export') return '正在生成 PDF'
     if (run.tool_name === 'text_export') return '正在导出文本文件'
+    if (run.tool_name === 'render_export') return '正在渲染图文文档'
     if (run.tool_name === 'ask_user') return '正在整理确认问题'
     if (run.tool_name && mcpToolName.test(run.tool_name)) return '正在调用 MCP 工具'
     return '正在运行工具'
   }
   if (run.activity === 'model_processing') return '正在思考'
-  return '正在生成回答'
+  return '正在工作'
 })
 /** 只将活动绑定到本次运行的助手消息，等待消息快照时保留工作区的重连入口。 */
 const activeReply = computed(() => {

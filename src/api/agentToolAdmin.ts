@@ -29,7 +29,8 @@ interface ToolUpdate {
 
 /** 后台支持的策略键及对应的完整 JSON 值。 */
 export interface ToolPolicyValues {
-  'tool.web_search.quota': { per_user_daily: number; site_daily: number } // 北京时间每日的个人和站点额度。
+  'tool.web_search.quota': { per_user_daily: number; site_daily: number } // 北京时间每日的个人和站点网页搜索额度。
+  'tool.image_search.quota': { per_user_daily: number; site_daily: number } // 北京时间每日的个人和站点图片搜索额度。
   'tool.assets.retention': { download_hours: number; export_hours: number } // 下载和导出保留小时数。
   'knowledge.retrieval': { min_similarity: number } // 所有知识库共用的最低余弦相似度。
 }
