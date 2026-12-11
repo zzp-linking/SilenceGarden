@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import ActionPopover from '@/components/agent/chat/ActionPopover.vue'
 import AskUserPanel from '@/components/agent/chat/AskUserPanel.vue'
 import SessionSidebar from '@/components/agent/chat/SessionSidebar.vue'
+import StarterPrompts from '@/components/agent/chat/StarterPrompts.vue'
 import MessageList from '@/components/agent/chat/MessageList.vue'
 import AppIcon from '@/components/ai/AppIcon.vue'
 import ToastHost from '@/components/ai/ToastHost.vue'
@@ -21,9 +21,6 @@ const router = useRouter()
 const narrowScreen = typeof window !== 'undefined' ? window.matchMedia?.('(max-width: 767px)') : undefined
 const mobile = shallowRef(narrowScreen?.matches ?? false)
 const drawer = shallowRef(false) // 仅控制窄屏导航展示。
-const defaultAllowMcp = true // 外部 MCP 默认开启，切换或新建会话时恢复此默认值。
-const allowMcp = shallowRef(defaultAllowMcp) // 当前会话的外部 MCP 授权状态，手动调整仅在当前会话内保留。
-const mcpOpen = shallowRef(false) // 控制发送键旁箭头的单项菜单。
 const mcpToolName = /^mcp_[a-z][a-z0-9_]{0,23}_[0-9a-f]{16}$/ // 只识别后端固定命名空间。
 const currentRun = computed(() => store.current?.current_run_id ? store.runs[store.current.current_run_id] : undefined)
 const network = computed(() => currentRun.value ? store.connections[currentRun.value.run_id] : undefined)
@@ -54,7 +51,8 @@ const runFeedback = computed(() => {
     if (run.tool_name && mcpToolName.test(run.tool_name)) return '正在调用 MCP 工具'
     return '正在运行工具'
   }
-  if (run.activity === 'model_processing') return '正在思考'
+  // 路由决策与模型生成对用户保持黑盒无感，统一展示为“正在思考”。
+  if (run.activity === 'routing' || run.activity === 'model_processing') return '正在思考'
   return '正在工作'
 })
 /** 只将活动绑定到本次运行的助手消息，等待消息快照时保留工作区的重连入口。 */
@@ -72,23 +70,17 @@ const activeReply = computed(() => {
     updating: network.value !== 'failed' && run.persistence_status !== 'failed',
   }
 })
-/** 后台关闭许可时显示关闭；旧回答按实际内容展示，与此开关无关。 */
-const thinkingAllowed = computed(() => !!store.bootstrap?.model?.thinking_allowed)
-const thinkingSelected = computed(() => thinkingAllowed.value && !!store.current?.thinking_preference)
-const thinkingSaving = computed(() => !!store.preferenceSaving[store.selected]) // 保存期间保留按钮焦点，防止重复提交。
-const pendingRequest = computed(() => store.pending[store.selected]) // 待核对请求携带原始授权。
+const pendingRequest = computed(() => store.pending[store.selected]) // 待核对请求携带原始载荷与幂等键。
 const sending = computed(() => !!store.sending[store.selected]) // 仅表示当前会话正在发送。
-const thinkingLocked = computed(() => !thinkingAllowed.value || !!pendingRequest.value || sending.value)
-const mcpLocked = computed(() => !!currentRun.value || !!pendingRequest.value || sending.value) // 发送或核对期间不修改本轮授权。
-/** 待核对时展示原请求的 MCP 状态，防止切换会话后把默认状态误认为原授权。 */
-const mcpSelected = computed(() => pendingRequest.value?.mcp ?? allowMcp.value)
 const pendingInteraction = computed(() => !currentRun.value && store.current?.pending_interaction?.status === 'pending' ? store.current.pending_interaction : undefined)
 const interactionSubmitting = computed(() => !!store.interactionSubmitting[store.selected])
+const showStarterPrompts = computed(() => !!store.current && !(store.current.messages?.length) && !store.current.next_cursor && !currentRun.value && !pendingInteraction.value)
+const composerInput = useTemplateRef<{ focus?: () => void }>('composerInput')
 const draft = computed({ get: () => store.drafts[store.selected] ?? '', set: text => { store.drafts[store.selected] = text } })
-const inputRows = computed(() => ({ minRows: mobile.value ? 3 : 4, maxRows: 7 })) // 保存偏好时保持输入尺寸配置稳定。
+const inputRows = computed(() => ({ minRows: mobile.value ? 3 : 4, maxRows: 7 })) // 输入框自适应行数配置。
 const byteCount = computed(() => new TextEncoder().encode(draft.value).byteLength)
 const maxInput = computed(() => store.bootstrap?.limits.max_input_bytes ?? 16384)
-const canSend = computed(() => !!store.current && !!store.bootstrap?.available && !currentRun.value && !pendingInteraction.value && !!draft.value.trim() && byteCount.value <= maxInput.value && !sending.value && !thinkingSaving.value)
+const canSend = computed(() => !!store.current && !!store.bootstrap?.available && !currentRun.value && !pendingInteraction.value && !!draft.value.trim() && byteCount.value <= maxInput.value && !sending.value)
 
 /** 将操作失败统一呈现在一个可访问的提示区域。 */
 async function act(operation: () => Promise<void>): Promise<void> { try { await operation() } catch (error) { await store.report(error) } }
@@ -103,23 +95,18 @@ function updateViewport(event: MediaQueryListEvent): void {
   mobile.value = event.matches
   if (!event.matches) drawer.value = false
 }
-/** 保存思考偏好时保持按钮可聚焦，同时拦截重复操作。 */
-function toggleThinking(): void {
-  if (!thinkingLocked.value && !thinkingSaving.value) {
-    void act(() => store.setThinking(!thinkingSelected.value))
-  }
-}
-/** 选中项本身就是开关，选择后收起工具菜单。 */
-function toggleMcp(close: () => void): void {
-  if (mcpLocked.value) return
-  allowMcp.value = !allowMcp.value
-  close()
-}
-/** 新请求默认允许文件下载与导出；重试时工作区会复用首次提交的授权。 */
+/** 统一黑盒发送请求；重试时工作区会复用首次提交的幂等载荷。 */
 function submit(): void {
   if (!canSend.value) return
-  const mcp = allowMcp.value
-  void act(() => store.send(true, true, mcp))
+  void act(() => store.send())
+}
+/** 点击新会话引导卡片后仅填充输入框并聚焦，等待用户补充或手动发送。 */
+function applyStarterPrompt(prompt: string): void {
+  if (!store.current || currentRun.value || sending.value) return
+  draft.value = prompt
+  void nextTick(() => {
+    composerInput.value?.focus?.()
+  })
 }
 /** 提交 ask_user 逐题回答。 */
 function submitInteraction(answers: AskUserAnswer[]): void {
@@ -139,20 +126,41 @@ function cancelCurrentInteraction(): void {
   if (!item || !store.current) return
   void act(() => store.cancelInteraction(store.current!.chat_id, item.interaction_id))
 }
-/** Ctrl/Cmd+Enter 发送消息，普通 Enter 仍用于多行输入。 */
-function keyboard(event: KeyboardEvent): void { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing && canSend.value) { event.preventDefault(); submit() } }
+/** 在指定光标选区位置插入换行，兼容浏览器不默认响应 Ctrl+Enter 换行的情况。 */
+function insertNewlineAtCursor(target: EventTarget | null): void {
+  const textarea = target instanceof HTMLTextAreaElement ? target : null
+  if (!textarea) {
+    draft.value = `${draft.value}\n`
+    return
+  }
+  const current = draft.value
+  const start = textarea.selectionStart ?? current.length
+  const end = textarea.selectionEnd ?? current.length
+  draft.value = `${current.slice(0, start)}\n${current.slice(end)}`
+  void nextTick(() => {
+    const cursor = start + 1
+    textarea.setSelectionRange(cursor, cursor)
+  })
+}
+/** Enter 直接发送消息，Ctrl/Cmd+Enter（及 Shift+Enter）插入换行；中文输入法组词期间放行。 */
+function keyboard(event: KeyboardEvent): void {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return
+  if (event.ctrlKey || event.metaKey) {
+    event.preventDefault()
+    insertNewlineAtCursor(event.target)
+    return
+  }
+  if (event.shiftKey || event.altKey) return
+  event.preventDefault()
+  if (canSend.value) submit()
+}
 /** 提取路由查询中的会话 ID，供首次载入与改密完成后恢复定位。 */
 function initialChatId(): string {
   return typeof route.query.chat === 'string' ? route.query.chat : ''
 }
-// 切换、恢复或新建会话时，将 MCP 授权重置为默认开启，并收起菜单、同步路由参数。
+// 切换、恢复或新建会话时同步路由参数。
 watch(() => store.selected, id => {
-  allowMcp.value = defaultAllowMcp
-  mcpOpen.value = false
   void router.replace({ query: id ? { chat: id } : {} })
-})
-watch(mcpLocked, locked => {
-  if (locked) mcpOpen.value = false
 })
 // 演示账号首次登录尚未改密时，后端会拒绝业务接口；待改密完成后自动恢复工作区。
 watch(() => user.mustChangePassword, (required, previous) => {
@@ -207,7 +215,8 @@ onBeforeUnmount(() => {
         <a-button v-if="network === 'failed' && currentRun" size="small" @click="act(() => store.reconnect(currentRun!.run_id))">重新连接</a-button>
       </div>
       <a-alert v-if="store.bootstrap && !store.bootstrap.available" class="agent-alert" type="warning" show-icon message="当前没有可用模型，新发送暂不可用。已有回答仍可查看。" />
-      <MessageList v-if="store.current" :messages="store.current.messages ?? []" :chat-id="store.current.chat_id"
+      <StarterPrompts v-if="showStarterPrompts" :disabled="sending" @select="applyStarterPrompt" />
+      <MessageList v-else-if="store.current" :messages="store.current.messages ?? []" :chat-id="store.current.chat_id"
         :active-reply="activeReply" :has-more="!!store.current.next_cursor" :loading="!!store.pageLoading[store.selected]"
         @older="act(() => store.older(store.selected))" @reconnect="id => act(() => store.reconnect(id))" />
       <div v-else class="agent-empty"><h2>独立的上下文，安静地交流</h2><p>新建会话开始；切换会话时，其他回答会继续生成。</p><a-button type="primary" :disabled="!store.bootstrap" @click="act(store.create)">新建会话</a-button></div>
@@ -221,39 +230,15 @@ onBeforeUnmount(() => {
         @cancel="cancelCurrentInteraction"
       />
       <form v-else-if="store.current" class="agent-composer" aria-label="发送消息" @submit.prevent="submit">
-        <!-- 输入框与工具栏共用卡片边框，让深度思考固定在输入区左下角。 -->
+        <!-- 输入框与操作栏共用卡片边框。 -->
         <div class="composer-card">
           <a-textarea
-            id="agent-input" v-model:value="draft" class="composer-input" aria-label="消息内容"
+            id="agent-input" ref="composerInput" v-model:value="draft" class="composer-input" aria-label="消息内容"
             :bordered="false" :auto-size="inputRows"
             :disabled="!!currentRun || sending" placeholder="写下你想交给智能体的任务…" @keydown="keyboard"
           />
           <div class="composer-bar">
-            <!-- 鼠标点击保留正文的光标，键盘仍可正常聚焦并操作思考按钮。 -->
-            <button
-              type="button" class="thinking-button" :class="{ 'is-selected': thinkingSelected }"
-              :aria-pressed="thinkingSelected" aria-describedby="agent-composer-status"
-              :disabled="thinkingLocked" :aria-disabled="thinkingLocked || thinkingSaving" :aria-busy="thinkingSaving"
-              @mousedown.prevent @click="toggleThinking"
-            >
-              <AppIcon name="sparkles" :size="16" />深度思考
-            </button>
             <div class="composer-actions">
-              <ActionPopover
-                v-model:open="mcpOpen" label="MCP 工具设置" icon="chevron-down" placement="topRight"
-                :active="mcpSelected" :disabled="mcpLocked"
-              >
-                <template #default="{ close }">
-                  <button
-                    type="button" class="mcp-option" :class="{ 'is-selected': mcpSelected }"
-                    :aria-pressed="mcpSelected" title="百度地图等MCP服务"
-                    @click="toggleMcp(close)"
-                  >
-                    <span>MCP 工具</span>
-                    <AppIcon v-if="mcpSelected" name="check" :size="16" />
-                  </button>
-                </template>
-              </ActionPopover>
               <a-button v-if="currentRun?.persistence_status === 'failed'" class="composer-action" @click="act(() => store.save(currentRun!.run_id))">重试保存</a-button>
               <a-button
                 v-else-if="currentRun && !terminal(currentRun.status)" class="composer-action"
@@ -275,8 +260,7 @@ onBeforeUnmount(() => {
         </div>
         <div id="agent-composer-status" class="composer-status">
           <span v-if="pendingRequest">上次发送待核对，重试将沿用原设置</span>
-          <span v-else-if="!thinkingAllowed">当前模型未允许深度思考</span>
-          <span v-else class="composer-shortcut">Ctrl / ⌘ + Enter 发送</span>
+          <span v-else class="composer-shortcut">Enter 发送 · Ctrl + Enter 换行</span>
           <span class="composer-count" :class="{ 'input-over-limit': byteCount > maxInput }">{{ byteCount }} / {{ maxInput }} 字节</span>
         </div>
       </form>
@@ -349,40 +333,13 @@ onBeforeUnmount(() => {
 .composer-bar, .composer-actions { display: flex; align-items: center; gap: 8px; }
 .composer-bar { flex-wrap: wrap; margin-top: 6px; }
 .composer-actions { flex: 0 0 auto; margin-inline-start: auto; }
-.thinking-button, .composer-action, .composer-send {
+.composer-action, .composer-send {
   display: inline-flex;
   min-height: 44px;
   align-items: center;
   justify-content: center;
   gap: 6px;
   font-size: 13px;
-}
-.thinking-button {
-  padding-inline: 10px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--agent-muted);
-  cursor: pointer;
-}
-.thinking-button[aria-disabled='false']:hover, .mcp-option:hover { color: var(--whisper-blue-deep); background: var(--whisper-hover); }
-.thinking-button:disabled { opacity: 0.55; cursor: not-allowed; }
-.thinking-button[aria-busy='true'] { cursor: wait; }
-.thinking-button.is-selected, .mcp-option.is-selected { color: var(--whisper-violet-deep); background: var(--whisper-active); }
-.mcp-option {
-  display: flex;
-  min-height: 38px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--whisper-radius-sm);
-  background: transparent;
-  color: var(--whisper-ink);
-  font-size: 13px;
-  white-space: nowrap;
-  cursor: pointer;
 }
 .composer-action, .composer-send { min-width: 44px; border-radius: 999px; }
 .composer-action:not(:disabled):hover { border-color: var(--whisper-violet); color: var(--whisper-violet-deep); }
@@ -393,7 +350,7 @@ onBeforeUnmount(() => {
 .composer-count { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 .composer-count.input-over-limit { color: var(--whisper-danger); }
 
-.header-button:focus-visible, .header-link:focus-visible, .thinking-button:focus-visible,
+.header-button:focus-visible, .header-link:focus-visible,
 .composer-action:focus-visible, .composer-send:focus-visible { outline: 2px solid var(--whisper-violet); outline-offset: 2px; }
 @media (max-width: 767px) {
   .agent-header { padding: 8px 12px; }

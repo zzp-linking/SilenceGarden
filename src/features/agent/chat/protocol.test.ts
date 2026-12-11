@@ -46,6 +46,39 @@ describe('Agent factual events and recovery', () => {
     expect(update.mock.lastCall?.[0]).toMatchObject({ activity: undefined, tool_name: undefined, sources: [source] })
     sub.close()
   })
+  it('支持 routing 活动态与 run.tools_ready 实时更新黑盒工具降级提示', async () => {
+    vi.mocked(agentChatApi.events).mockResolvedValue(response([
+      event(1, 'run.activity', { activity: 'routing' }),
+      event(2, 'run.tools_ready', { tool_notice: '部分外部工具不可用，已自动降级' }),
+      event(3, 'run.activity', { activity: 'tool_running', tool_name: 'web_search' }),
+      event(4, 'run.tools_ready', { tool_notice: '' }),
+      event(5, 'run.completed', { status: 'completed' })
+    ]))
+    const update = vi.fn()
+    const sub = new RunSubscription(run(), { update, connection: vi.fn(), gone: vi.fn() })
+    await sub.start()
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ event_seq: 1, activity: 'routing', tool_name: undefined }))
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ event_seq: 2, tool_notice: '部分外部工具不可用，已自动降级' }))
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ event_seq: 3, activity: 'tool_running', tool_name: 'web_search' }))
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ event_seq: 4, tool_notice: undefined }))
+    expect(update.mock.lastCall?.[0]).toMatchObject({ event_seq: 5, status: 'completed', activity: undefined })
+    sub.close()
+  })
+  it('校验 run.tools_ready 的 tool_notice 字段类型，拒绝非字符串载荷', async () => {
+    vi.useFakeTimers()
+    vi.mocked(agentChatApi.events).mockResolvedValue(response([
+      event(1, 'run.tools_ready', { tool_notice: 123 as unknown as string })
+    ]))
+    const update = vi.fn(); const connection = vi.fn()
+    const sub = new RunSubscription(run(), { update, connection, gone: vi.fn() })
+    const done = sub.start()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(update).not.toHaveBeenCalledWith(expect.objectContaining({ tool_notice: 123 }))
+    expect(connection).toHaveBeenCalledWith('reconnecting')
+    sub.close()
+    await vi.advanceTimersByTimeAsync(20000)
+    await done
+  })
   it('回放旧运行时保留已保存的超过五十条引用', async () => {
     const sources = Array.from({ length: 55 }, (_, index) => ({
       id: `s${index + 1}`, title: '旧来源', document_id: 'd1', chunk_id: `c${index + 1}`, index_version_id: 'v1'

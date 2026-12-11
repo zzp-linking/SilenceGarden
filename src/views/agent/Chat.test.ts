@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { expect, it, vi } from 'vitest'
 import { agentChatApi } from '@/api/agentChat'
+import { STARTER_PROMPTS } from '@/components/agent/chat/starterPrompts'
 import type { AgentChat, AgentEvent, AgentRun } from '@/features/agent/chat/model'
 import { useAgentChatStore } from '@/stores/agent/chat'
 import { useUserStore } from '@/stores/user'
@@ -36,8 +37,8 @@ it('窗口重新聚焦不刷新会话，页头按钮仍可刷新', async () => {
   }
 })
 
-/** 文件能力与外部 MCP 工具均默认请求，手动调整仅在当前会话内保留，不带入另一会话。 */
-it('默认允许文件下载、导出和 MCP，MCP 授权可在工具菜单内切换', async () => {
+/** 对话页保持黑盒无感：不渲染 MCP 开关与深度思考按钮，直接通过 store.send() 发送。 */
+it('输入区移除 MCP 开关与深度思考按钮，保持黑盒发送交互', async () => {
   installAntdEnvironment()
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -45,9 +46,10 @@ it('默认允许文件下载、导出和 MCP，MCP 授权可在工具菜单内�
   store.bootstrap = {
     instance_id: 'test-instance',
     available: true,
+    model: { model: 'deepseek-chat', thinking_enabled: false, thinking_allowed: true },
     limits: { max_input_bytes: 16384, user_concurrency: 2, user_max_chats: 12, max_messages: 128 },
   }
-  store.chats.first = { chat_id: 'first', title: '第一个会话', revision: 1, updated_at: '', messages: [] }
+  store.chats.first = { chat_id: 'first', title: '第一个会话', revision: 1, updated_at: '', thinking_preference: true, messages: [] }
   store.chats.second = { chat_id: 'second', title: '第二个会话', revision: 1, updated_at: '', messages: [] }
   vi.spyOn(store, 'restore').mockResolvedValue(undefined)
   const send = vi.spyOn(store, 'send').mockResolvedValue(undefined)
@@ -58,29 +60,9 @@ it('默认允许文件下载、导出和 MCP，MCP 授权可在工具菜单内�
     global: { plugins: [pinia, router, ...antdPlugins], stubs: { SessionSidebar: true, MessageList: true } },
   })
   try {
-    // 模拟刷新恢复或新建会话后选中会话，MCP 应保持默认开启。
     store.selected = 'first'
     await nextTick()
 
-    const trigger = wrapper.get('button[aria-label="MCP 工具设置"]')
-    /** 从同一个菜单项切换 MCP，切换前的选中状态应与上次操作一致。 */
-    async function toggleMcp(wasEnabled: boolean) {
-      await trigger.trigger('click')
-      // Ant 的受控浮层下一帧才挂载到 body，按触发器指向的标识等待它出现。
-      const option = await vi.waitFor(() => {
-        const id = trigger.attributes('aria-controls')
-        const options = id ? document.getElementById(id)?.querySelectorAll<HTMLButtonElement>('button') : undefined
-        const button = options?.[0]
-        if (!button) throw new Error('找不到 MCP 工具选项')
-        expect(options).toHaveLength(1)
-        return button
-      })
-      expect(option.textContent?.trim()).toBe('MCP 工具')
-      expect(option.getAttribute('aria-pressed')).toBe(String(wasEnabled))
-      option.click()
-      await nextTick()
-      expect(trigger.attributes('aria-expanded')).toBe('false')
-    }
     /** 用指定的 text 更新草稿后走表单发送。 */
     async function submit(text: string) {
       await wrapper.get('textarea').setValue(text)
@@ -88,26 +70,22 @@ it('默认允许文件下载、导出和 MCP，MCP 授权可在工具菜单内�
     }
 
     expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
-    expect(trigger.text()).toBe('')
-    for (const text of ['默认发送', '同一会话再次发送']) {
-      await submit(text)
-      expect(send).toHaveBeenLastCalledWith(true, true, true)
-    }
+    expect(wrapper.find('button[aria-label="MCP 工具设置"]').exists()).toBe(false)
+    expect(wrapper.find('.thinking-button').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('MCP 工具')
+    expect(wrapper.text()).not.toContain('深度思考')
+    expect(wrapper.text()).not.toContain('当前模型未允许深度思考')
+    expect(wrapper.get('#agent-composer-status').text()).toContain('Enter 发送 · Ctrl + Enter 换行')
+    expect(wrapper.get('#agent-composer-status').text()).toContain('0 / 16384 字节')
 
-    await toggleMcp(true)
-    await submit('手动关闭 MCP 后发送')
-    expect(send).toHaveBeenLastCalledWith(true, true, false)
+    await submit('默认发送')
+    expect(send).toHaveBeenLastCalledWith()
 
-    await toggleMcp(false)
-    await submit('重新开启 MCP 后发送')
-    expect(send).toHaveBeenLastCalledWith(true, true, true)
-
-    await toggleMcp(true)
     store.selected = 'second'
     await nextTick()
     await submit('切换会话后发送')
-    expect(send).toHaveBeenLastCalledWith(true, true, true)
-    expect(send).toHaveBeenCalledTimes(5)
+    expect(send).toHaveBeenLastCalledWith()
+    expect(send).toHaveBeenCalledTimes(2)
   } finally {
     wrapper.unmount()
     vi.restoreAllMocks()
@@ -168,9 +146,18 @@ it('在当前助手回复内更新工具活动、执行步骤和重连入口', a
     expect(history.find('[role="status"]').exists()).toBe(false)
     expect(wrapper.find('.agent-feedback').exists()).toBe(false)
 
+    await publish('run.activity', { activity: 'routing' })
+    expect(reply.get('.reply-progress-label').text()).toBe('正在思考')
+    await publish('run.tools_ready', { tool_notice: '部分外部工具不可用，已降级继续' })
+    expect(reply.get('.reply-tool-notice').text()).toBe('部分外部工具不可用，已降级继续')
+
     await publish('run.activity', { activity: 'tool_running', tool_name: 'web_search' })
-    expect(reply.get('[role="status"]').text()).toBe('正在搜索网页')
+    expect(reply.get('.reply-progress-label').text()).toBe('正在搜索网页')
+    expect(reply.get('.reply-tool-notice').text()).toBe('部分外部工具不可用，已降级继续')
     expect(reply.text()).not.toContain('生成中')
+    await publish('run.tools_ready', { tool_notice: '' })
+    expect(reply.find('.reply-tool-notice').exists()).toBe(false)
+    expect(reply.get('[role="status"]').text()).toBe('正在搜索网页')
     await publish('run.plan', { plan_version: 1, steps: [
       { step_id: 1, kind: 'search', status: 'running' }, { step_id: 2, kind: 'answer', status: 'pending' },
     ] })
@@ -249,6 +236,116 @@ it('演示账号待改密时暂缓恢复工作区，改密完成后自动加载�
     await flushPromises()
     expect(restore).toHaveBeenCalledTimes(1)
     expect(restore).toHaveBeenCalledWith('first')
+  } finally {
+    wrapper.unmount()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
+/** 新会话展示 4 张场景引导卡片，点击仅填充输入内容不自动发送，有历史消息后隐藏。 */
+it('空会话展示 4 张引导卡片，点击后填充输入框等待用户手动发送', async () => {
+  installAntdEnvironment()
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useAgentChatStore()
+  store.bootstrap = {
+    instance_id: 'test-instance',
+    available: true,
+    model: { model: 'deepseek-chat', thinking_enabled: false, thinking_allowed: true },
+    limits: { max_input_bytes: 16384, user_concurrency: 2, user_max_chats: 12, max_messages: 128 },
+  }
+  store.chats.fresh = { chat_id: 'fresh', title: '新会话', revision: 1, updated_at: '', messages: [] }
+  store.chats.withHistory = {
+    chat_id: 'withHistory',
+    title: '历史会话',
+    revision: 1,
+    updated_at: '',
+    messages: [{ message_id: 'm1', message_seq: 1, run_id: 'r1', role: 'user', text: '已有提问', reasoning: '', status: 'completed' }],
+  }
+  store.selected = 'fresh'
+  vi.spyOn(store, 'restore').mockResolvedValue(undefined)
+  const send = vi.spyOn(store, 'send').mockResolvedValue(undefined)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Chat }] })
+  await router.push('/')
+
+  const wrapper = mount(Chat, {
+    attachTo: document.body,
+    global: { plugins: [pinia, router, ...antdPlugins], stubs: { SessionSidebar: true, MessageList: true } },
+  })
+  try {
+    const cards = wrapper.findAll('button.starter-card')
+    expect(cards).toHaveLength(4)
+
+    await cards[0].trigger('click')
+    await nextTick()
+
+    const textarea = wrapper.get<HTMLTextAreaElement>('#agent-input')
+    expect(textarea.element.value).toBe(STARTER_PROMPTS[0].prompt)
+    expect(store.drafts.fresh).toBe(STARTER_PROMPTS[0].prompt)
+    expect(document.activeElement).toBe(textarea.element)
+    expect(send).not.toHaveBeenCalled()
+
+    await wrapper.get('form').trigger('submit')
+    expect(send).toHaveBeenCalledTimes(1)
+
+    store.selected = 'withHistory'
+    await nextTick()
+    expect(wrapper.findAll('button.starter-card')).toHaveLength(0)
+  } finally {
+    wrapper.unmount()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  }
+})
+
+/** 按 Enter 直接发送（输入法组词期间除外），按 Ctrl+Enter 在光标处插入换行而不发送。 */
+it('输入框支持按 Enter 直接发送、按 Ctrl+Enter 换行，输入法组词回车不误发', async () => {
+  installAntdEnvironment()
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const store = useAgentChatStore()
+  store.bootstrap = {
+    instance_id: 'test-instance',
+    available: true,
+    model: { model: 'deepseek-chat', thinking_enabled: false, thinking_allowed: true },
+    limits: { max_input_bytes: 16384, user_concurrency: 2, user_max_chats: 12, max_messages: 128 },
+  }
+  store.chats.first = { chat_id: 'first', title: '快捷键会话', revision: 1, updated_at: '', messages: [] }
+  store.selected = 'first'
+  vi.spyOn(store, 'restore').mockResolvedValue(undefined)
+  const send = vi.spyOn(store, 'send').mockResolvedValue(undefined)
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: Chat }] })
+  await router.push('/')
+
+  const wrapper = mount(Chat, {
+    attachTo: document.body,
+    global: { plugins: [pinia, router, ...antdPlugins], stubs: { SessionSidebar: true, MessageList: true } },
+  })
+  try {
+    const textarea = wrapper.get<HTMLTextAreaElement>('#agent-input')
+    await textarea.setValue('第一行第二行')
+    textarea.element.setSelectionRange(3, 3)
+
+    // 1. Ctrl+Enter：在光标位置插入换行且不触发发送
+    await textarea.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await nextTick()
+    expect(store.drafts.first).toBe('第一行\n第二行')
+    expect(textarea.element.value).toBe('第一行\n第二行')
+    expect(textarea.element.selectionStart).toBe(4)
+    expect(send).not.toHaveBeenCalled()
+
+    // 2. 输入法组词期间按 Enter：不触发发送
+    await textarea.trigger('keydown', { key: 'Enter', isComposing: true })
+    expect(send).not.toHaveBeenCalled()
+
+    // 3. Shift+Enter：不触发发送
+    await textarea.trigger('keydown', { key: 'Enter', shiftKey: true })
+    expect(send).not.toHaveBeenCalled()
+
+    // 4. 普通 Enter：直接发送
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(send).toHaveBeenCalledTimes(1)
   } finally {
     wrapper.unmount()
     vi.restoreAllMocks()

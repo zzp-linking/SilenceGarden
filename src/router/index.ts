@@ -32,6 +32,9 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/admin/AdminLayout.vue'),
     meta: { auth: true, roles: ['admin'], layout: 'fullscreen' },
     children: [
+      { path: 'agent/profiles', name: 'AdminAgentProfiles', component: () => import('@/views/admin/agent/AgentProfiles.vue') },
+      { path: 'agent/routing', name: 'AdminAgentRouting', component: () => import('@/views/admin/agent/AgentRouting.vue') },
+      { path: 'agent/routing-logs', name: 'AdminAgentRoutingLogs', component: () => import('@/views/admin/agent/AgentRoutingLogs.vue') },
       { path: 'agent/model-configs', name: 'AdminAgentModels', component: () => import('@/views/admin/agent/ModelConfigs.vue') },
       // 工具管理继承后台权限，并与现有智能体管理入口同组。
       { path: 'agent/tools', name: 'AdminAgentTools', component: () => import('@/views/admin/agent/ToolConfigs.vue') },

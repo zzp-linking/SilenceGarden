@@ -15,7 +15,7 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
   const runs = reactive<Record<string, AgentRun>>({}) // 按运行标识保存状态，不依赖当前选中项。
   const drafts = reactive<Record<string, string>>({}) // 每个会话的未发送文本，仅保存在内存。
   const connections = reactive<Record<string, ConnectionState>>({}) // 网络状态与真实运行状态分别维护。
-  const pending = reactive<Record<string, { key: string; text: string; thinking: boolean; download: boolean; exportFile: boolean; mcp: boolean }>>({}) // 保留原文本、模式、附件与 MCP 授权及幂等键。
+  const pending = reactive<Record<string, { key: string; text: string; thinking: boolean }>>({}) // 保留原文本、固定思考模式及幂等键，供弱网重试核对。
   const sending = reactive<Record<string, boolean>>({}) // 防止界面重复点击，最终仍由服务端保证原子性。
   const interactionSubmitting = reactive<Record<string, boolean>>({}) // 按会话标识记录 ask_user 提交/跳过/取消中状态。
   const interactionPendingKeys = reactive<Record<string, { interactionId: string; signature: string; key: string }>>({}) // 弱网重试时复用同一幂等键。
@@ -266,19 +266,16 @@ export const useAgentChatStore = defineStore('agent-chat', () => {
     if (selected.value) await refreshChat(selected.value)
   }
   /** 网络或 5xx 结果不确定时保留原请求标识；明确的新输入使用新键。 */
-  async function send(download = false, exportFile = false, mcp = false): Promise<void> {
+  async function send(): Promise<void> {
     const id = selected.value; const text = drafts[id]?.trim()
     if (!bootstrap.value || !text || sending[id] || preferenceSaving[id]) return
     if (pending[id] && pending[id].text !== text) throw new Error('上次发送结果未确认，请先恢复原输入并重试核对')
-    pending[id] ??= { key: crypto.randomUUID(), text, thinking: !!chats[id]?.thinking_preference && !!bootstrap.value.model?.thinking_allowed, download, exportFile, mcp }; sending[id] = true
+    // 暂时屏蔽深度思考与前端 MCP 开关：忽略老会话 thinking_preference 与模型许可，固定以 thinking=false 发送且不传前端 MCP 开关。
+    pending[id] ??= { key: crypto.randomUUID(), text, thinking: false }; sending[id] = true
     const generation = epoch
     try {
       const request = pending[id]
-      const args = [bootstrap.value.instance_id, id, text, request.key, lifetime.signal, request.thinking] as const
-      // 只使用首次提交固定的许可，缺省场景保持旧调用形态。
-      const grants: [boolean?, boolean?, boolean?] = request.mcp ? [request.download, request.exportFile, true] :
-        request.exportFile ? [request.download, true] : request.download ? [true] : []
-      const run = await agentChatApi.send(...args, ...grants)
+      const run = await agentChatApi.send(bootstrap.value.instance_id, id, text, request.key, lifetime.signal, request.thinking)
       if (generation !== epoch) return
       delete pending[id]; if (drafts[id]?.trim() === text) drafts[id] = ''
       attach(run); await refreshChat(id); notice.value = ''

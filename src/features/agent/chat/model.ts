@@ -179,6 +179,7 @@ export interface AgentEvent {
     persistence_status?: PersistenceStatus // 历史保存状态。
     activity?: string // 只读的当前动作。
     tool_name?: string // 本次实际启动的工具。
+    tool_notice?: string // 本轮工具装配完成后的黑盒降级或不可用说明。
     sources?: AgentSource[] // 终态已确认来源。
     artifacts?: AgentArtifact[] // 终态已确认附件。
     interaction?: AgentInteraction // 终态携带的 ask_user 待回答交互。
@@ -222,6 +223,10 @@ export function applyEvent(run: AgentRun, event: AgentEvent): 'applied' | 'dupli
   if (event.type === 'run.activity') {
     run.activity = event.payload.activity
     run.tool_name = event.payload.tool_name
+  }
+  if (event.type === 'run.tools_ready') {
+    // 仅同步黑盒工具降级说明，不透出或写入任何内部 Agent 信息。
+    run.tool_notice = event.payload.tool_notice || undefined
   }
   if (event.payload.sources) run.sources = event.payload.sources
   if (event.payload.artifacts) run.artifacts = event.payload.artifacts

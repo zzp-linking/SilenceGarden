@@ -13,6 +13,9 @@ const collapsed = shallowRef(false)
 const drawerOpen = shallowRef(false)
 const agentGroup = 'agent-management' // 桌面与移动共用的二级菜单父键。
 const agentNavigation = [
+  { key: '/admin/agent/profiles', label: 'Agent 管理', icon: TeamOutlined },
+  { key: '/admin/agent/routing', label: '决策路由与测试', icon: SettingOutlined },
+  { key: '/admin/agent/routing-logs', label: '路由决策日志', icon: AuditOutlined },
   { key: '/admin/agent/knowledge-bases', label: '知识库', icon: BookOutlined },
   { key: '/admin/agent/index-jobs', label: '索引任务', icon: BookOutlined },
   { key: '/admin/agent/model-configs', label: '模型配置', icon: SettingOutlined },

@@ -24,18 +24,19 @@ function workspace() {
 }
 beforeEach(() => { setActivePinia(createPinia()); vi.resetAllMocks(); observers.clear() })
 describe('Agent account-scoped workspace', () => {
-  it('不确定接纳重试保持原模式，生成终态仍等待保存', async () => {
+  it('老会话 thinking_preference 为 true 时仍固定按 thinking=false 发送，且断网重试保持原载荷与幂等键', async () => {
     const store = workspace()
     store.bootstrap!.model = { model: 'fake', thinking_enabled: true, thinking_allowed: true }
     store.chats.c1.thinking_preference = true
     vi.mocked(agentChatApi.send).mockRejectedValueOnce(new TypeError('offline'))
     await expect(store.send()).rejects.toThrow('offline')
     const key = store.pending.c1.key
+    expect(store.pending.c1.thinking).toBe(false)
     store.chats.c1.thinking_preference = false
     const run = { run_id: 'r1', chat_id: 'c1', instance_id: 'i1', message_id: 'a1', user_message_id: 'u1', status: 'completed', persistence_status: 'failed', answer: '正文仍在', reasoning: '', event_seq: 9, model: {} } as AgentRun
     vi.mocked(agentChatApi.send).mockResolvedValue(run); vi.mocked(agentChatApi.get).mockResolvedValue({ ...store.chats.c1, current_run_id: 'r1' }); vi.mocked(agentChatApi.run).mockResolvedValue(run)
     await store.send()
-    expect(agentChatApi.send).toHaveBeenLastCalledWith('i1', 'c1', 'hello', key, expect.any(AbortSignal), true)
+    expect(agentChatApi.send).toHaveBeenLastCalledWith('i1', 'c1', 'hello', key, expect.any(AbortSignal), false)
     expect(store.current.current_run_id).toBe('r1')
     vi.mocked(agentChatApi.save).mockResolvedValue({ ...run, source: 'history', persistence_status: 'saved', event_seq: 7 })
     await store.save('r1')
@@ -53,12 +54,12 @@ describe('Agent account-scoped workspace', () => {
     await store.remove('c1'); slow.resolve({ chat_id: 'c1', title: '旧响应', revision: 99, updated_at: '' }); await refresh
     expect(store.chats.c1).toBeUndefined(); store.dispose()
   })
-  it('MCP 授权随原幂等键重试，下一次发送默认关闭', async () => {
+  it('发送请求不再携带前端 MCP 开关，断网重试复用同一幂等键且下轮生成新键', async () => {
     const store = workspace()
     vi.mocked(agentChatApi.send).mockRejectedValueOnce(new TypeError('offline'))
-    await expect(store.send(false, false, true)).rejects.toThrow('offline')
-    const key = store.pending.c1.key // 记录首次开启 MCP 时的接纳键。
-    expect(store.pending.c1.mcp).toBe(true)
+    await expect(store.send()).rejects.toThrow('offline')
+    const key = store.pending.c1.key // 记录首次提交时的幂等接纳键。
+    expect(store.pending.c1).toEqual({ key, text: 'hello', thinking: false })
 
     const accepted = { run_id: 'mcp', chat_id: 'c1', instance_id: 'i1', message_id: 'a1',
       user_message_id: 'u1', status: 'completed', persistence_status: 'saved', answer: '已完成',
@@ -66,7 +67,7 @@ describe('Agent account-scoped workspace', () => {
     vi.mocked(agentChatApi.send).mockResolvedValueOnce(accepted)
     vi.mocked(agentChatApi.get).mockResolvedValue(store.chats.c1)
     await store.send()
-    expect(agentChatApi.send).toHaveBeenLastCalledWith('i1', 'c1', 'hello', key, expect.any(AbortSignal), false, false, false, true)
+    expect(agentChatApi.send).toHaveBeenLastCalledWith('i1', 'c1', 'hello', key, expect.any(AbortSignal), false)
     expect(store.pending.c1).toBeUndefined()
 
     store.drafts.c1 = 'next'
@@ -208,12 +209,12 @@ describe('进程重启恢复', () => {
     vi.mocked(agentChatApi.active).mockResolvedValueOnce({ items: [] })
     vi.mocked(agentChatApi.get).mockResolvedValue(persisted)
     await store.report(changed)
-    expect(store.pending.c1).toMatchObject({ key: originalKey, text: 'hello', thinking: true })
+    expect(store.pending.c1).toMatchObject({ key: originalKey, text: 'hello', thinking: false })
     expect(store.drafts.c1).toBe('hello')
     const saved = { run_id: 'saved', chat_id: 'c1', instance_id: 'i1', user_message_id: 'u1', message_id: 'a1', status: 'completed', persistence_status: 'saved', source: 'history', replay_available: false, answer: '之前已保存的回答', reasoning: '', event_seq: 4, model: {} } as AgentRun
     vi.mocked(agentChatApi.send).mockResolvedValueOnce(saved)
     await store.send()
-    expect(agentChatApi.send).toHaveBeenLastCalledWith('i2', 'c1', 'hello', originalKey, expect.any(AbortSignal), true)
+    expect(agentChatApi.send).toHaveBeenLastCalledWith('i2', 'c1', 'hello', originalKey, expect.any(AbortSignal), false)
     expect(store.pending.c1).toBeUndefined(); expect(store.drafts.c1).toBe('')
     expect(store.current.messages).toHaveLength(2)
     expect(store.runs.saved.source).toBe('history')

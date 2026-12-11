@@ -20,6 +20,8 @@ function parseFrame(block: string): AgentEvent | null {
   if (e.payload.text !== undefined && typeof e.payload.text !== 'string') throw new Error('增量格式不正确')
   if (e.type === 'run.activity' && (typeof e.payload.activity !== 'string' ||
     e.payload.tool_name !== undefined && typeof e.payload.tool_name !== 'string')) throw new Error('活动事件格式不正确')
+  if (e.type === 'run.tools_ready' &&
+    e.payload.tool_notice !== undefined && typeof e.payload.tool_notice !== 'string') throw new Error('工具就绪事件格式不正确')
   // 新运行由服务端限制来源数量。旧运行的回放仍按帧字节上限和逐项结构校验。
   if (e.payload.sources !== undefined && (!Array.isArray(e.payload.sources) ||
     !e.payload.sources.every(isAgentSource))) throw new Error('引用事件格式不正确')
